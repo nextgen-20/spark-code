@@ -1,0 +1,28 @@
+services:
+  - type: web
+    name: spark-code-api
+    runtime: node
+    rootDir: backend
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeployTrigger: off
+    envVars:
+      - key: FREELLM_API_KEY
+        sync: false
+      - key: FREELLM_BASE_URL
+        sync: false
+      - key: NODE_ENV
+        value: production
+      - key: TRUST_PROXY
+        value: "1"
+      - key: FREE_REQUESTS_PER_MINUTE
+        value: "20"
+      - key: MAX_REQUEST_TOKENS
+        value: "4096"
+      - key: MAX_CONCURRENT_REQUESTS
+        value: "8"
+      - key: MAX_REQUEST_BYTES
+        value: "1000000"
+      - key: UPSTREAM_TIMEOUT_MS
+        value: "120000"
