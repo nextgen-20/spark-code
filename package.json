@@ -2,6 +2,7 @@
   "name": "spark-code",
   "version": "0.1.0",
   "private": true,
+  "author": "Spark Code",
   "description": "A local-first desktop coding agent",
   "main": "dist-electron/main.js",
   "scripts": {
@@ -54,9 +55,17 @@
     "win": {
       "target": "nsis",
       "icon": "assets/brand/spark-code.ico",
-      "artifactName": "Spark-Code-${version}-Setup.${ext}"
+      "artifactName": "SparkCode-Setup.${ext}"
     },
     "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "deleteAppDataOnUninstall": false,
+      "shortcutName": "Spark Code",
+      "uninstallDisplayName": "Spark Code",
       "installerIcon": "assets/brand/spark-code.ico",
       "uninstallerIcon": "assets/brand/spark-code.ico"
     },

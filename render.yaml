@@ -8,18 +8,46 @@ services:
     healthCheckPath: /health
     autoDeployTrigger: off
     envVars:
-      - key: FREELLM_API_KEY
+      - key: DATABASE_URL
         sync: false
-      - key: FREELLM_BASE_URL
+      - key: GUEST_TOKEN_SECRET
+        generateValue: true
+      - key: BOOTSTRAP_ADMIN_EMAIL
         sync: false
+      - key: BOOTSTRAP_ADMIN_PASSWORD_HASH
+        sync: false
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: NVIDIA_NIM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: NVIDIA_NIM_BASE_URL
+        value: https://integrate.api.nvidia.com/v1
       - key: NODE_ENV
         value: production
       - key: TRUST_PROXY
         value: "1"
       - key: FREE_REQUESTS_PER_MINUTE
-        value: "20"
+        value: "30"
+      - key: GUEST_REQUESTS_PER_MINUTE
+        value: "30"
+      - key: GUEST_DAILY_TOKEN_LIMIT
+        value: "25000"
+      - key: GUEST_MONTHLY_TOKEN_LIMIT
+        value: "500000"
+      - key: IP_DAILY_TOKEN_LIMIT
+        value: "100000"
+      - key: IP_MONTHLY_TOKEN_LIMIT
+        value: "2000000"
+      - key: DEFAULT_USER_REQUESTS_PER_MINUTE
+        value: "30"
+      - key: DEFAULT_DAILY_TOKEN_LIMIT
+        value: "25000"
+      - key: DEFAULT_MONTHLY_TOKEN_LIMIT
+        value: "500000"
       - key: MAX_REQUEST_TOKENS
-        value: "4096"
+        value: "8192"
       - key: MAX_CONCURRENT_REQUESTS
         value: "8"
       - key: MAX_REQUEST_BYTES
