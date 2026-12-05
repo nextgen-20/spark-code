@@ -31,6 +31,7 @@ type Props = {
   onReviewChanges: (task: TaskRecord) => void;
   onOpenPreview: (url: string) => void;
   onOpenTerminal?: () => void;
+  onOpenVerification?: (task: TaskRecord) => void;
   onUndoTask: (taskId: string) => void;
 };
 
@@ -58,6 +59,7 @@ export default function TaskCard({
   onReviewChanges,
   onOpenPreview,
   onOpenTerminal,
+  onOpenVerification,
   onUndoTask,
 }: Props) {
   const [traceOpen, setTraceOpen] = useState(false);
@@ -160,6 +162,11 @@ export default function TaskCard({
               <div className="verification-head">
                 <ShieldCheck size={13} />
                 <span>Verification · {task.verification.status.replaceAll('_', ' ')}</span>
+                {task.verification.checks.length > 0 && onOpenVerification && (
+                  <button type="button" className="details-toggle" onClick={() => onOpenVerification(task)}>
+                    View evidence ({task.verification.checks.length})
+                  </button>
+                )}
               </div>
               <small>{task.verification.reason}</small>
             </div>

@@ -1,15 +1,12 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Activity,
-  ArrowUp,
-  ChevronDown,
+  ArrowDown,
   ChevronRight,
   Code2,
   Command,
-  ExternalLink,
   Eye,
   EyeOff,
-  Folder,
   FolderOpen,
   GitBranch,
   LoaderCircle,
@@ -18,30 +15,32 @@ import {
   PanelLeft,
   Plus,
   RefreshCw,
-  Search,
   Settings,
   ShieldCheck,
-  Square,
   Sun,
   Terminal,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import sparkMark from '../../assets/brand/spark-mark-64.png';
 import sparkWordmark from '../../assets/brand/spark-code-wordmark.png';
 import ProviderSettings from './ProviderSettings';
 import MessageContent from './MessageContent';
+import Sidebar from './components/Sidebar';
+import Composer from './components/Composer';
 import TaskCard from './components/TaskCard';
 import WorkPanel, { type WorkTab } from './components/WorkPanel';
 import Approvals from './components/Approvals';
 import CommandPalette, { type PaletteAction } from './components/CommandPalette';
+import DirectorSettings from './components/DirectorSettings';
 import { useTasks } from './hooks/useTasks';
-import type { FileChangeRecord, TaskRecord } from '../../electron/core/contracts';
+import type { DirectorConfig, DirectorEvent, DirectorRunRecord, FileChangeRecord, TaskRecord } from '../../electron/core/contracts';
 
 type Project = { id: string; name: string; path: string };
 type Chat = {
   id: string;
-  projectId: string;
+  projectId?: string | null;
   title: string;
   model: string;
   messages: { role: 'user' | 'assistant'; content: string; steps?: string[]; interrupted?: boolean; changes?: string[]; diffs?: FileChangeRecord[] }[];
@@ -92,7 +91,6 @@ export default function App() {
   const [workPanelTab, setWorkPanelTab] = useState<WorkTab | null>(null);
   const [collapsed, setCollapsed] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('spark-theme') === 'light' ? 'light' : 'dark'));
   const [prompt, setPrompt] = useState('');
   const [tree, setTree] = useState<any[]>([]);
@@ -114,10 +112,41 @@ export default function App() {
   const [externalKeySaved, setExternalKeySaved] = useState(false);
   const [externalKeySecure, setExternalKeySecure] = useState(false);
   const [showExternalKey, setShowExternalKey] = useState(false);
+  const [openrouterKey, setOpenrouterKey] = useState('');
+  const [openrouterKeySaved, setOpenrouterKeySaved] = useState(false);
+  const [showOpenRouterKey, setShowOpenRouterKey] = useState(false);
+  const [openrouterModels, setOpenrouterModels] = useState<string[]>([]);
+  const [geminiKey, setGeminiKey] = useState('');
+  const [geminiKeySaved, setGeminiKeySaved] = useState(false);
+  const [showGeminiKey, setShowGeminiKey] = useState(false);
+  const [geminiModels, setGeminiModels] = useState<string[]>([]);
+  const [workspaceMenuOpen, setWorkspaceMenuOpen] = useState(false);
+  const [workspaceNotice, setWorkspaceNotice] = useState('');
+  const [fallbackNotice, setFallbackNotice] = useState('');
+  const conversationRef = useRef<HTMLDivElement | null>(null);
+  const autoFollowRef = useRef(true);
+  const scrollRafRef = useRef<number | null>(null);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [github, setGithub] = useState({ connected: false, login: '' });
   const [githubRepos, setGithubRepos] = useState<any[]>([]);
   const [githubBranches, setGithubBranches] = useState<string[]>([]);
   const [githubSelectedRepo, setGithubSelectedRepo] = useState('');
+  const [directorConfig, setDirectorConfig] = useState<DirectorConfig>({
+    directorModel: 'auto',
+    directorProvider: 'inherit',
+    maxWorkers: 4,
+    maxTotalRequests: 60,
+    maxTotalTokens: 0,
+    requireIntegrationApproval: true,
+    workers: [
+      { id: 'architect', name: 'Architect', role: 'Architecture, technical design, interfaces, and planning', enabled: true, provider: 'inherit', model: 'auto' },
+      { id: 'frontend', name: 'Frontend Engineer', role: 'UI, components, styling, and client-side behavior', enabled: true, provider: 'inherit', model: 'auto' },
+      { id: 'backend', name: 'Backend Engineer', role: 'APIs, data models, services, and backend logic', enabled: true, provider: 'inherit', model: 'auto' },
+      { id: 'qa', name: 'QA Engineer', role: 'Tests, bug detection, verification, and code review', enabled: true, provider: 'inherit', model: 'auto' },
+    ],
+  });
+  const [directorRuns, setDirectorRuns] = useState<DirectorRunRecord[]>([]);
+  const [directorEvents, setDirectorEvents] = useState<Record<string, DirectorEvent[]>>({});
   const [githubCode, setGithubCode] = useState('');
   const [githubMessage, setGithubMessage] = useState('');
   const [gitStatus, setGitStatus] = useState('');
@@ -129,10 +158,8 @@ export default function App() {
 
   const { coreTasks, liveTextByChat, liveStepsByChat, runningChats, setRunningChats, approvals, respondApproval, refreshTasks } = useTasks();
   const chat = chats.find(c => c.id === activeChat);
-  // Chat owns its optional projectId; only fall back to activeProject when no chat is selected yet.
-  const effectiveProjectId = chat ? (chat.projectId || '') : activeProject;
-  const project = projects.find(p => p.id === effectiveProjectId);
-  const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  const effectiveProjectId = chat ? (chat.projectId || null) : (activeProject || null);
+  const project = effectiveProjectId ? projects.find(p => p.id === effectiveProjectId) : undefined;
   const sendingChatsRef = useRef<Set<string>>(new Set());
 
   const patchChat = useCallback((id: string, fn: (c: Chat) => Chat) => setChats(old => old.map(c => (c.id === id ? fn(c) : c))), []);
@@ -143,17 +170,13 @@ export default function App() {
   }, [theme]);
 
   useEffect(() => {
-    const el = composerRef.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
-  }, [prompt, page, workPanelTab]);
-
-  useEffect(() => {
     (async () => {
       const d = await window.spark.loadData();
       setProjects(d.projects || []);
-      setChats(d.chats || []);
+      const normalizedChats: Chat[] = Array.isArray(d.chats)
+        ? d.chats.map((c: any) => ({ ...c, projectId: c.projectId || null }))
+        : [];
+      setChats(normalizedChats);
       const loadedProvider = d.provider || {
         name: 'Shared AI', mode: 'shared', baseUrl: 'https://spark-code-atiu.onrender.com',
         remoteBaseUrl: 'https://spark-code-atiu.onrender.com', localBaseUrl: 'http://127.0.0.1:31415/v1',
@@ -165,49 +188,95 @@ export default function App() {
       if (loadedProvider.baseUrl === 'http://localhost:3001/v1') loadedProvider.baseUrl = '';
       setProvider(loadedProvider);
       setDataLoaded(true);
-      // Chat-first: do NOT force-select a workspace on startup; restore last chat if any (and its own projectId if it had one).
-      const firstChat = d.chats?.[0];
-      setActiveChat(firstChat?.id || '');
-      setActiveProject('');
+      setActiveChat(normalizedChats[0]?.id || '');
+      setActiveProject(normalizedChats[0]?.projectId || '');
       setTasks(await window.spark.listTasks());
       const sec = await window.spark.externalStatus();
       setExternalKeySaved(sec.configured);
       setExternalKeySecure(sec.secureStorage);
+      const orSec = await window.spark.openrouterStatus?.().catch(() => ({ configured: false }));
+      setOpenrouterKeySaved(!!orSec?.configured);
+      const gemSec = await window.spark.geminiStatus?.().catch(() => ({ configured: false }));
+      setGeminiKeySaved(!!gemSec?.configured);
+      if (d.directorConfig) setDirectorConfig(d.directorConfig);
+      else {
+        const defCfg = await window.spark.directorDefaultConfig?.().catch(() => null);
+        if (defCfg) setDirectorConfig(defCfg);
+      }
+      const dRuns = await window.spark.directorList?.().catch(() => []);
+      if (Array.isArray(dRuns)) setDirectorRuns(dRuns);
     })();
     window.spark.onTask((t: Task) => setTasks(old => [t, ...old.filter(x => x.id !== t.id)]));
     window.spark.onAgentEvent((e: any) => {
       if (e.previewUrl) setPreviewUrl(e.previewUrl);
+      if (typeof e.text === 'string' && (e.text.startsWith('Fallback:') || e.text.startsWith('Switched to fallback'))) {
+        setFallbackNotice(e.text);
+      }
     });
+    const unsubDirector = window.spark.onDirectorEvent?.((ev: DirectorEvent) => {
+      setDirectorEvents(prev => ({
+        ...prev,
+        [ev.runId]: [...(prev[ev.runId] || []).slice(-199), ev],
+      }));
+      void window.spark.directorGet?.(ev.runId).then((r: DirectorRunRecord | null) => {
+        if (r) setDirectorRuns(old => [r, ...old.filter(x => x.id !== r.id)]);
+      });
+    });
+    return () => { unsubDirector?.(); };
   }, []);
 
+  const saveTimerRef = useRef<Promise<any>>(Promise.resolve());
   useEffect(() => {
-    if (dataLoaded) window.spark.saveData({ projects, chats, provider }).catch(() => {});
-  }, [projects, chats, provider, dataLoaded]);
+    if (dataLoaded) {
+      saveTimerRef.current = window.spark.saveData({ projects, chats, provider, directorConfig }).catch(() => {});
+    }
+  }, [projects, chats, provider, directorConfig, dataLoaded]);
 
   useEffect(() => {
     if (!dataLoaded) return;
     let alive = true;
     setProviderConnection('checking');
-    window.spark.testProvider().then((r: any) => {
+    saveTimerRef.current.finally(() => {
       if (!alive) return;
-      setProviderModels(r.models || []);
-      setProviderMetadata(r.metadata || {});
-      setProviderConnection(r.ok ? 'connected' : 'disconnected');
-      setProviderResult(r.message || '');
-    }).catch((e: any) => {
-      if (alive) {
-        setProviderConnection('disconnected');
-        setProviderResult(e.message || 'Could not connect to provider.');
-      }
+      const isPersonal = provider.mode === 'personal' || provider.mode === 'local';
+      const pid = (provider as any).personalProvider || (provider.mode === 'local' ? 'freellm' : 'gemini');
+      const url = (provider as any).baseUrlsByProvider?.[pid] ?? (pid === 'freellm' ? provider.localBaseUrl : undefined);
+      const promise = isPersonal && window.spark.testPersonalProvider
+        ? window.spark.testPersonalProvider(pid, url)
+        : window.spark.testProvider();
+      promise.then((r: any) => {
+        if (!alive) return;
+        setProviderModels(r.models || []);
+        setProviderMetadata(r.metadata || {});
+        setProviderConnection(r.ok ? 'connected' : 'disconnected');
+        setProviderResult(r.message || '');
+      }).catch((e: any) => {
+        if (alive) {
+          setProviderConnection('disconnected');
+          setProviderResult(e.message || 'Could not connect to provider.');
+        }
+      });
     });
     return () => { alive = false; };
-  }, [dataLoaded, provider.mode, provider.baseUrl]);
+  }, [dataLoaded, provider.mode, provider.baseUrl, (provider as any).personalProvider]);
 
   useEffect(() => {
     if (externalKeySaved) {
       window.spark.externalModels(provider.externalBaseUrl).then((models: string[]) => setExternalModels(models)).catch(() => setExternalModels([]));
     } else setExternalModels([]);
   }, [externalKeySaved, provider.externalBaseUrl]);
+
+  useEffect(() => {
+    if (openrouterKeySaved) {
+      window.spark.openrouterModels?.().then((models: string[]) => setOpenrouterModels(models)).catch(() => setOpenrouterModels([]));
+    } else setOpenrouterModels([]);
+  }, [openrouterKeySaved]);
+
+  useEffect(() => {
+    if (geminiKeySaved) {
+      window.spark.geminiModels?.().then((models: string[]) => setGeminiModels(models)).catch(() => setGeminiModels([]));
+    } else setGeminiModels([]);
+  }, [geminiKeySaved]);
 
   useEffect(() => {
     window.spark.githubStatus().then((status: any) => {
@@ -234,8 +303,8 @@ export default function App() {
     else { setTree([]); setOpenFiles([]); setFilePath(''); }
   }, [project?.path]);
 
-  const newChat = useCallback((projectIdOverride?: string) => {
-    const pid = typeof projectIdOverride === 'string' ? projectIdOverride : activeProject;
+  const newChat = useCallback((projectIdOverride?: string | null) => {
+    const pid = projectIdOverride !== undefined ? projectIdOverride : (activeProject || null);
     const c: Chat = { id: uid(), projectId: pid, title: 'New chat', model: provider.model || 'auto', messages: [], updatedAt: now() };
     setChats(x => [c, ...x]);
     setActiveChat(c.id);
@@ -245,18 +314,40 @@ export default function App() {
     setError('');
   }, [activeProject, provider.model]);
 
+  const renameChat = (id: string, title: string) => {
+    patchChat(id, c => ({ ...c, title }));
+  };
+
   const deleteChat = (id: string) => {
-    setChats(old => old.filter(c => c.id !== id));
+    const remaining = chats.filter(c => c.id !== id);
+    setChats(remaining);
     if (activeChat === id) {
-      const remaining = chats.filter(c => c.id !== id);
       setActiveChat(remaining[0]?.id || '');
+      setActiveProject(remaining[0]?.projectId || '');
     }
   };
 
+  const confirmWorkspaceChangeIfBusy = () => {
+    if (!isChatBusy) return true;
+    return window.confirm('A task is currently running in this chat. Changing or removing the workspace will apply to subsequent operations. Continue?');
+  };
+
   const detachWorkspace = () => {
+    if (!confirmWorkspaceChangeIfBusy()) return;
     setActiveProject('');
     setWorkPanelTab(null);
-    if (chat && chat.projectId) patchChat(chat.id, c => ({ ...c, projectId: '' }));
+    setWorkspaceMenuOpen(false);
+    if (chat && chat.projectId) patchChat(chat.id, c => ({ ...c, projectId: null }));
+    setWorkspaceNotice('Workspace removed. Continuing in Chat mode.');
+  };
+
+  const refreshGit = async () => {
+    if (!project) return;
+    try {
+      const [r, d] = await Promise.all([window.spark.git(project.path, 'status --short --branch'), window.spark.git(project.path, 'diff --no-ext-diff')]);
+      setGitStatus(r.stdout);
+      setGitDiff(d.stdout);
+    } catch (e: any) { setGitStatus(e.message); }
   };
 
   const attachProjectToCurrentChat = async (p: Project, resumeTask?: TaskRecord) => {
@@ -293,11 +384,14 @@ export default function App() {
   };
 
   const addProject = async (resumeTask?: TaskRecord) => {
-    setPlusMenuOpen(false);
     try {
+      if (!resumeTask && !confirmWorkspaceChangeIfBusy()) return;
+      const prevName = project?.name;
       const p = await window.spark.pickWorkspace();
       if (!p) return;
+      setWorkspaceMenuOpen(false);
       await attachProjectToCurrentChat(p, resumeTask);
+      setWorkspaceNotice(prevName ? `Switched workspace to ${p.name}` : `Workspace set to ${p.name}`);
     } catch (e: any) { setError(e.message); }
   };
 
@@ -322,30 +416,22 @@ export default function App() {
     } catch (e: any) { setError(e.message); }
   };
 
-  const refreshGit = async () => {
-    if (!project) return;
-    try {
-      const [r, d] = await Promise.all([window.spark.git(project.path, 'status --short --branch'), window.spark.git(project.path, 'diff --no-ext-diff')]);
-      setGitStatus(r.stdout);
-      setGitDiff(d.stdout);
-    } catch (e: any) { setGitStatus(e.message); }
-  };
-
   const sendPrompt = async (overrideText?: string, targetChatId?: string) => {
     const isRetry = typeof overrideText === 'string';
     const rawText = isRetry ? overrideText : prompt;
     if (!rawText.trim()) return;
     let target = targetChatId ? chats.find(c => c.id === targetChatId) : chat;
-    let targetProj = target ? projects.find(p => p.id === target?.projectId) : project;
+    let targetProj = target?.projectId ? projects.find(p => p.id === target?.projectId) : project;
     if (!target) {
-      const c: Chat = { id: uid(), projectId: activeProject || '', title: 'New chat', model: provider.model || 'auto', messages: [], updatedAt: now() };
+      const c: Chat = { id: uid(), projectId: activeProject || null, title: 'New chat', model: provider.model || 'auto', messages: [], updatedAt: now() };
       setChats(x => [c, ...x]);
       setActiveChat(c.id);
       target = c;
-      targetProj = projects.find(p => p.id === c.projectId);
+      targetProj = c.projectId ? projects.find(p => p.id === c.projectId) : undefined;
     }
-    if (runningChats[target.id] || sendingChatsRef.current.has(target.id)) return;
     const targetId = target.id;
+    if (runningChats[targetId] || sendingChatsRef.current.has(targetId)) return;
+
     const userText = rawText.trim();
     const nextTitle = (target.title === 'New chat' || target.title === 'New conversation' || !target.title) && isMeaningfulPrompt(userText)
       ? generateChatTitle(userText)
@@ -353,6 +439,8 @@ export default function App() {
 
     if (!isRetry) setPrompt('');
     setError('');
+    autoFollowRef.current = true;
+    setShowJumpToLatest(false);
     sendingChatsRef.current.add(targetId);
     setRunningChats(prev => ({ ...prev, [targetId]: true }));
 
@@ -416,14 +504,18 @@ export default function App() {
   }, []);
 
   const paletteActions: PaletteAction[] = [
-    { id: 'new-chat', label: 'New chat', hint: 'Ctrl+K', run: () => newChat('') },
+    { id: 'new-chat', label: 'New chat', hint: 'Ctrl+K', run: () => newChat(null) },
+    { id: 'new-project', label: 'Create new project', run: () => setNewProjectOpen(true) },
     { id: 'attach-ws', label: 'Attach workspace folder to chat', run: () => void addProject() },
+    { id: 'search-files', label: 'Search workspace files', run: () => { setCollapsed(false); setSearchOpen(true); } },
     ...(project ? [
       { id: 'detach-ws', label: 'Detach workspace (Chat mode)', run: detachWorkspace },
-      { id: 'wp-diff', label: 'Open Changes / Diff panel', run: () => { setPage('chat'); setWorkPanelTab('diff'); } },
+      { id: 'wp-diff', label: 'View changes / Diff panel', run: () => { setPage('chat'); setWorkPanelTab('diff'); } },
       { id: 'wp-files', label: 'Open Files panel', run: () => { setPage('chat'); setWorkPanelTab('code'); } },
       { id: 'wp-terminal', label: 'Open Terminal panel', run: () => { setPage('chat'); setWorkPanelTab('terminal'); } },
       { id: 'wp-preview', label: 'Open Preview panel', run: () => { setPage('chat'); setWorkPanelTab('preview'); } },
+      { id: 'wp-verify', label: 'Open Verification panel', run: () => { setPage('chat'); setWorkPanelTab('verification'); } },
+      { id: 'wp-director', label: 'Open Multi-Agent Director Mode', run: () => { setPage('chat'); setWorkPanelTab('director'); } },
     ] : []),
     { id: 'toggle-theme', label: theme === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
     { id: 'settings', label: 'Open Settings', run: () => setPage('settings') },
@@ -467,7 +559,7 @@ export default function App() {
     setExternalKey('');
     setExternalKeySaved(false);
     setExternalModels([]);
-    setProvider({ ...provider, fallbackModels: (provider.fallbackModels || []).filter((m: string) => !m.startsWith('openai:')), model: provider.model.startsWith('openai:') ? '' : provider.model });
+    setProvider({ ...provider, fallbackModels: (provider.fallbackModels || []).filter((m: string) => !m.startsWith('openai:')), model: provider.model.startsWith('openai:') ? 'auto' : provider.model });
     setProviderResult('External provider key removed.');
   };
 
@@ -478,6 +570,60 @@ export default function App() {
       const r = await window.spark.testExternal(provider.externalBaseUrl);
       setProviderResult(r.message);
       if (r.ok) setExternalModels(r.models || []);
+    } finally { setTesting(false); }
+  };
+
+  const saveOpenRouterKey = async () => {
+    try {
+      await window.spark.saveOpenRouterKey(openrouterKey);
+      setOpenrouterKey('');
+      setOpenrouterKeySaved(true);
+      setProviderResult('OpenRouter fallback key saved securely.');
+    } catch (e: any) { setProviderResult(e.message); }
+  };
+
+  const removeOpenRouterKey = async () => {
+    await window.spark.removeOpenRouterKey();
+    setOpenrouterKey('');
+    setOpenrouterKeySaved(false);
+    setOpenrouterModels([]);
+    setProviderResult('OpenRouter fallback key removed.');
+  };
+
+  const testOpenRouter = async () => {
+    setTesting(true);
+    setProviderResult('');
+    try {
+      const r = await window.spark.testOpenRouter();
+      setProviderResult(r.message);
+      if (r.ok) setOpenrouterModels(r.models || []);
+    } finally { setTesting(false); }
+  };
+
+  const saveGeminiKey = async () => {
+    try {
+      await window.spark.saveGeminiKey(geminiKey);
+      setGeminiKey('');
+      setGeminiKeySaved(true);
+      setProviderResult('Gemini API key saved securely.');
+    } catch (e: any) { setProviderResult(e.message); }
+  };
+
+  const removeGeminiKey = async () => {
+    await window.spark.removeGeminiKey();
+    setGeminiKey('');
+    setGeminiKeySaved(false);
+    setGeminiModels([]);
+    setProviderResult('Gemini API key removed.');
+  };
+
+  const testGemini = async () => {
+    setTesting(true);
+    setProviderResult('');
+    try {
+      const r = await window.spark.testGemini();
+      setProviderResult(r.message);
+      if (r.ok) setGeminiModels(r.models || []);
     } finally { setTesting(false); }
   };
 
@@ -509,8 +655,7 @@ export default function App() {
     setPage('chat');
   };
 
-  const filteredChats = chatScope === 'project' && activeProject ? chats.filter(c => c.projectId === activeProject) : chats;
-  const selectableModels = [...new Set([...(provider.mode === 'local' ? ['auto', 'auto:fast'] : ['auto']), ...providerModels, ...externalModels])];
+  const selectableModels = [...new Set([...(provider.mode === 'local' ? ['auto', 'auto:fast'] : ['auto']), ...providerModels, ...geminiModels, ...externalModels, ...openrouterModels])];
   const previewRunning = tasks.some(t => t.status === 'running' && t.previewUrl === previewUrl);
 
   const chatCoreTasks = chat
@@ -518,9 +663,78 @@ export default function App() {
     : [];
   const isChatBusy = !!(chat && runningChats[chat.id]);
 
+  const isNearBottom = (el: HTMLDivElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
+
+  const scheduleScrollToBottom = useCallback((behavior: ScrollBehavior = 'auto') => {
+    const el = conversationRef.current;
+    if (!el) return;
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
+      const target = conversationRef.current;
+      if (!target) return;
+      target.scrollTo({ top: target.scrollHeight, behavior });
+    });
+  }, []);
+
+  const handleConversationScroll = () => {
+    const el = conversationRef.current;
+    if (!el) return;
+    const near = isNearBottom(el);
+    autoFollowRef.current = near;
+    if (near) setShowJumpToLatest(false);
+  };
+
+  const jumpToLatest = () => {
+    autoFollowRef.current = true;
+    setShowJumpToLatest(false);
+    scheduleScrollToBottom('smooth');
+  };
+
+  useEffect(() => {
+    autoFollowRef.current = true;
+    setShowJumpToLatest(false);
+    scheduleScrollToBottom('auto');
+  }, [activeChat, scheduleScrollToBottom]);
+
+  const activeLiveText = chat ? (liveTextByChat[chat.id] || '') : '';
+  const activeTaskCount = chatCoreTasks.length;
+  const activeMsgCount = chat?.messages.length || 0;
+  const activeLastTaskStatus = chatCoreTasks[chatCoreTasks.length - 1]?.status || '';
+  const activeLastTaskRespLen = chatCoreTasks[chatCoreTasks.length - 1]?.finalResponse?.length || 0;
+
+  useEffect(() => {
+    const el = conversationRef.current;
+    if (!el) return;
+    if (autoFollowRef.current) {
+      scheduleScrollToBottom(activeLiveText ? 'auto' : 'smooth');
+    } else if (el.scrollHeight - el.scrollTop - el.clientHeight > 48) {
+      setShowJumpToLatest(true);
+    }
+  }, [activeChat, activeTaskCount, activeMsgCount, activeLiveText, activeLastTaskStatus, activeLastTaskRespLen, scheduleScrollToBottom]);
+
+  useEffect(() => {
+    const el = conversationRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (autoFollowRef.current) {
+        scheduleScrollToBottom('auto');
+      }
+    });
+    ro.observe(el);
+    for (const child of Array.from(el.children)) ro.observe(child);
+    return () => {
+      ro.disconnect();
+      if (scrollRafRef.current !== null) {
+        cancelAnimationFrame(scrollRafRef.current);
+        scrollRafRef.current = null;
+      }
+    };
+  }, [activeChat, activeTaskCount, activeMsgCount, scheduleScrollToBottom]);
+
   const diffSourceTask = selectedDiffTaskId
     ? coreTasks.find(t => t.id === selectedDiffTaskId)
-    : [...chatCoreTasks].reverse().find(t => (t.diffs?.length || 0) > 0);
+    : [...chatCoreTasks].reverse().find(t => (t.diffs?.length || 0) > 0 || !!t.verification);
   const allDiffs: FileChangeRecord[] = diffSourceTask?.diffs || [];
 
   return (
@@ -531,74 +745,40 @@ export default function App() {
         <button className={`rail-btn ${page === 'settings' ? 'selected' : ''}`} title="Settings" onClick={() => setPage('settings')}><Settings size={17} /></button>
       </aside>
 
-      <aside className="sidebar">
-        <div className="side-head">
-          <button className="brand-name" onClick={() => setPage('chat')}><img className="logo-mini" src={sparkMark} alt="Spark Code" /><span>Spark Code</span></button>
-          <div className="side-head-actions">
-            <button className="icon-btn" title="Search workspace files" onClick={() => setSearchOpen(!searchOpen)}><Search size={15} /></button>
-            <button className="icon-btn" title="Collapse sidebar" onClick={() => setCollapsed(true)}><PanelLeft size={15} /></button>
-          </div>
-        </div>
-        <button className="new-chat" onClick={() => newChat('')}><Plus size={16} /> New chat <span className="shortcut">⌘ K</span></button>
-
-        {searchOpen && (
-          <div className="searchbox">
-            <Search size={14} />
-            <input value={search} placeholder={project ? `Search ${project.name}` : 'Attach a workspace to search files'} onChange={e => setSearch(e.target.value)} onKeyDown={async e => { if (e.key === 'Enter' && project) setSearchHits(await window.spark.searchFiles(project.path, search)); }} />
-            <button onClick={() => setSearchOpen(false)}><X size={13} /></button>
-            {searchHits.length > 0 && (
-              <div className="search-results">
-                {searchHits.slice(0, 12).map((h, i) => <button key={i} onClick={() => { void openFile(h.split(':')[0]); setSearchOpen(false); }}>{h}</button>)}
-              </div>
-            )}
-          </div>
-        )}
-
-        <div className="side-section">
-          <div className="section-label">
-            <span>Recents</span>
-            {activeProject && (
-              <div className="chat-scope-tabs">
-                <button type="button" className={chatScope === 'all' ? 'active' : ''} onClick={() => setChatScope('all')}>All</button>
-                <button type="button" className={chatScope === 'project' ? 'active' : ''} onClick={() => setChatScope('project')}>Project</button>
-              </div>
-            )}
-          </div>
-          {filteredChats.slice(0, 20).map(c => {
-            const cProj = c.projectId ? projects.find(p => p.id === c.projectId) : null;
-            return (
-              <div className={`recent-row ${c.id === activeChat ? 'active' : ''}`} key={c.id}>
-                <button className={`recent ${c.id === activeChat ? 'active' : ''}`} onClick={() => { setActiveChat(c.id); setPage('chat'); setWorkPanelTab(null); }}>
-                  <span className={`recent-dot ${runningChats[c.id] ? 'running' : ''}`} />
-                  <span className="recent-title">{c.title || 'New chat'}</span>
-                  {cProj && <span className="recent-proj">{cProj.name}</span>}
-                </button>
-                <button type="button" className="recent-del" title="Delete chat" onClick={() => deleteChat(c.id)}><Trash2 size={12} /></button>
-              </div>
-            );
-          })}
-          {!filteredChats.length && <div className="muted-small">Your conversations appear here</div>}
-        </div>
-
-        <div className="side-section projects-section">
-          <div className="section-label">Projects <button title="Create project" onClick={() => setNewProjectOpen(true)}><Plus size={15} /></button></div>
-          {projects.map(p => (
-            <button className={`project-row ${p.id === activeProject ? 'active' : ''}`} key={p.id} onClick={() => switchProject(p.id)}>
-              <Folder size={15} /><span>{p.name}</span>
-            </button>
-          ))}
-          <button className="add-project" onClick={() => setNewProjectOpen(true)}><Plus size={14} /> New project</button>
-          <button className="add-project" onClick={() => void addProject()}><FolderOpen size={14} /> Open folder</button>
-        </div>
-
-        <div className="sidebar-bottom">
-          <div className="sidebar-status">
-            <span className={`status-dot ${project ? 'ws' : 'chat'}`} />
-            <span>{project ? project.name : 'Chat mode · no workspace'}</span>
-            {github.connected && <span className="gh-tag">GH · {github.login || 'connected'}</span>}
-          </div>
-        </div>
-      </aside>
+      <Sidebar
+        projects={projects}
+        chats={chats}
+        activeProject={activeProject}
+        activeChat={activeChat}
+        chatScope={chatScope}
+        setChatScope={setChatScope}
+        runningChats={runningChats}
+        project={project}
+        github={github}
+        searchOpen={searchOpen}
+        setSearchOpen={setSearchOpen}
+        search={search}
+        setSearch={setSearch}
+        searchHits={searchHits}
+        onSearchSubmit={() => { if (project) void window.spark.searchFiles(project.path, search).then(setSearchHits); }}
+        onSelectSearchHit={p => void openFile(p)}
+        onCollapse={() => setCollapsed(true)}
+        onGoHome={() => setPage('chat')}
+        onNewChat={() => newChat(null)}
+        onSelectChat={id => {
+          const target = chats.find(c => c.id === id);
+          setActiveChat(id);
+          setActiveProject(target?.projectId || '');
+          setPage('chat');
+          setWorkPanelTab(null);
+          setWorkspaceMenuOpen(false);
+        }}
+        onRenameChat={renameChat}
+        onDeleteChat={deleteChat}
+        onSwitchProject={switchProject}
+        onNewProject={() => setNewProjectOpen(true)}
+        onOpenFolder={() => void addProject()}
+      />
 
       <main className="main-area">
         <header className="topbar">
@@ -609,6 +789,29 @@ export default function App() {
             <span className="crumb-current">{page === 'settings' ? 'Settings' : chat?.title || 'New chat'}</span>
           </div>
           <div className="top-actions">
+            <div className="topbar-ws-wrap">
+              <button
+                type="button"
+                className={`branch-pill topbar-ws-btn ${project ? '' : 'empty'}`}
+                onClick={() => setWorkspaceMenuOpen(o => !o)}
+                title={project?.path || 'Select a workspace folder'}
+              >
+                <FolderOpen size={12} />
+                <span>{project ? project.name : 'No workspace'}</span>
+              </button>
+              {workspaceMenuOpen && (
+                <div className="topbar-ws-menu" role="menu">
+                  <button type="button" onClick={() => void addProject()}>
+                    <FolderOpen size={13} /> {project ? 'Change workspace…' : 'Select workspace…'}
+                  </button>
+                  {project && (
+                    <button type="button" onClick={detachWorkspace}>
+                      <X size={13} /> Remove workspace
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
             {project && (
               <>
                 <button className="branch-pill" onClick={() => setWorkPanelTab(workPanelTab === 'code' ? null : 'code')} title="Toggle project files">
@@ -617,7 +820,10 @@ export default function App() {
                 <button className="branch-pill" onClick={() => setWorkPanelTab(workPanelTab === 'terminal' ? null : 'terminal')} title="Toggle terminal">
                   <Terminal size={12} /> Terminal
                 </button>
-                <button className="branch-pill" onClick={refreshGit} title="Refresh git status">
+                <button className="branch-pill" onClick={() => setWorkPanelTab(workPanelTab === 'director' ? null : 'director')} title="Toggle Multi-Agent Director Mode">
+                  <Users size={12} /> Director
+                </button>
+                <button className="branch-pill" onClick={() => void refreshGit()} title="Refresh git status">
                   <GitBranch size={12} />{gitStatus.split('\n')[0]?.replace('## ', '') || 'Git'}
                 </button>
               </>
@@ -637,20 +843,11 @@ export default function App() {
               <div className="settings-layout">
                 <div className="settings-content">
                   <div className="settings-heading">
-                    <div><h2>Models &amp; API Keys</h2><p>Shared Gemini, NVIDIA NIM and Groq models, with a local FreeLLMAPI option.</p></div>
-                    <span className="secure-chip"><ShieldCheck size={13} /> Server secured</span>
+                    <div><h2>Models &amp; API Keys</h2><p>Choose Personal API Key (Gemini, Groq, OpenAI, FreeLLM, OpenRouter, or Custom) or Shared AI.</p></div>
+                    <span className="secure-chip"><ShieldCheck size={13} /> OS safeStorage</span>
                   </div>
-                  <ProviderSettings provider={provider} setProvider={setProvider} models={providerModels} setModels={setProviderModels} metadata={providerMetadata} setMetadata={setProviderMetadata} externalModels={externalModels} connection={providerConnection} setConnection={setProviderConnection} result={providerResult} setResult={setProviderResult} testing={testing} setTesting={setTesting} />
-                  <div className="provider-card external-provider-card">
-                    <div className="provider-title"><div className="provider-icon">O</div><div><h3>OpenAI-compatible provider</h3><p>Optional · key stored with OS-backed encryption</p></div><span className={`connection ${externalKeySaved ? 'connected' : ''}`}><i />{externalKeySaved ? 'Key saved' : 'Not configured'}</span></div>
-                    <div className="provider-form">
-                      <label>API key</label>
-                      <div className="key-field"><input type={showExternalKey ? 'text' : 'password'} autoComplete="new-password" spellCheck={false} value={externalKey} placeholder={externalKeySaved ? 'Saved securely · enter a new key to replace' : 'Enter provider API key'} onChange={e => setExternalKey(e.target.value)} /><button title={showExternalKey ? 'Hide key' : 'Show key'} onClick={() => setShowExternalKey(!showExternalKey)}>{showExternalKey ? <EyeOff size={16} /> : <Eye size={16} />}</button></div>
-                      <div className="settings-grid"><div><label>Base URL</label><input className="text-field" value={provider.externalBaseUrl} onChange={e => setProvider({ ...provider, externalBaseUrl: e.target.value })} placeholder="https://api.openai.com" /></div><div><label>Model availability</label><div className="field-hint">Provider models are listed only after connection succeeds.</div></div></div>
-                      <div className="settings-controls"><button className="primary-btn" disabled={!externalKey.trim()} onClick={saveExternalKey}>{externalKeySaved ? 'Replace key' : 'Save key'}</button><button className="secondary-btn" disabled={!externalKeySaved || testing} onClick={testExternalProvider}>{testing ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} Test connection &amp; load models</button>{externalKeySaved && <button className="danger-btn" onClick={removeExternalKey}><Trash2 size={14} /> Remove</button>}</div>
-                      {externalKeySecure && <div className="field-hint">Credential is protected by the operating system and stays in the Electron main process.</div>}
-                    </div>
-                  </div>
+                  <ProviderSettings provider={provider} setProvider={setProvider} models={providerModels} setModels={setProviderModels} metadata={providerMetadata} setMetadata={setProviderMetadata} connection={providerConnection} setConnection={setProviderConnection} result={providerResult} setResult={setProviderResult} testing={testing} setTesting={setTesting} />
+                  <DirectorSettings config={directorConfig} setConfig={setDirectorConfig} availableModels={selectableModels} />
                   <div className="provider-card github-provider-card">
                     <div className="provider-title"><div className="provider-icon">GH</div><div><h3>GitHub</h3><p>Connect to browse repositories and clone a workspace</p></div><span className={`connection ${github.connected ? 'connected' : ''}`}><i />{github.connected ? github.login || 'Connected' : 'Not connected'}</span></div>
                     <div className="provider-form">
@@ -675,7 +872,7 @@ export default function App() {
                   {!provider.baseUrl && <button className="setup-callout" onClick={() => setPage('settings')}><ShieldCheck size={13} /> Configure Spark Code AI service <ChevronRight size={13} /></button>}
                 </div>
               ) : (
-                <div className="conversation">
+                <div className="conversation" ref={conversationRef} onScroll={handleConversationScroll}>
                   {chatCoreTasks.length > 0 ? chatCoreTasks.map((t: TaskRecord) => {
                     const active = !['completed', 'failed', 'interrupted', 'cancelled'].includes(t.status);
                     return (
@@ -692,6 +889,7 @@ export default function App() {
                         onReviewChanges={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('diff'); }}
                         onOpenPreview={url => { setPreviewUrl(url); setWorkPanelTab('preview'); }}
                         onOpenTerminal={() => setWorkPanelTab('terminal')}
+                        onOpenVerification={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('verification'); }}
                         onUndoTask={async id => { await window.spark.undoTaskChanges(id); await refreshTasks(); await refreshGit(); }}
                       />
                     );
@@ -707,65 +905,34 @@ export default function App() {
                 </div>
               )}
 
-              <div className="composer-zone">
-                <div className="composer">
-                  <div className="composer-head">
-                    <button type="button" className={`workspace-label ${project ? '' : 'no-workspace'}`} onClick={() => void addProject()} title={project?.path || 'Attach a project folder (optional)'}>
-                      <FolderOpen size={13} /><span>{project?.name || 'No workspace'}</span><ChevronDown size={12} />
-                    </button>
-                    {project && <button type="button" className="workspace-detach" onClick={detachWorkspace} title="Detach workspace (return to chat mode)"><X size={11} /></button>}
-                    {project && <span className="composer-path" title={project.path}>{project.path}</span>}
-                    <div className="composer-head-spacer" />
-                    <span className="composer-mode-badge">{project ? 'Agent' : 'Chat'}</span>
-                  </div>
-                  <textarea
-                    ref={composerRef}
-                    value={prompt}
-                    onChange={e => setPrompt(e.target.value)}
-                    onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void sendPrompt(); } }}
-                    placeholder={project ? `Ask Spark to work in ${project.name}…` : 'Do anything…'}
-                    rows={2}
-                  />
-                  <div className="composer-foot">
-                    <div className="composer-left">
-                      <div className="plus-wrap">
-                        <button type="button" className="plus-btn" title="Attach workspace or create project" onClick={() => setPlusMenuOpen(o => !o)}>
-                          <Plus size={14} />
-                        </button>
-                        {plusMenuOpen && (
-                          <div className="plus-menu">
-                            <button type="button" onClick={() => void addProject()}><FolderOpen size={13} /> Attach workspace folder</button>
-                            <button type="button" onClick={() => { setPlusMenuOpen(false); setNewProjectOpen(true); }}><Plus size={13} /> New project folder</button>
-                            {project && <button type="button" onClick={() => { setPlusMenuOpen(false); detachWorkspace(); }}><X size={13} /> Detach workspace</button>}
-                          </div>
-                        )}
-                      </div>
-                      <span className="composer-keys"><kbd>Enter</kbd> send <span>·</span> <kbd>Shift+Enter</kbd> newline</span>
-                    </div>
-                    <div className="composer-right">
-                      <label className="model-label">
-                        <select aria-label="AI provider and model" value={chat?.model || provider.model || 'auto'} onChange={e => chooseProviderModel(e.target.value)}>
-                          {selectableModels.map(model => {
-                            const providerName = model.startsWith('gemini:') ? 'Gemini' : model.startsWith('nvidia:') ? 'NVIDIA' : model.startsWith('groq:') ? 'Groq' : model.startsWith('openai:') ? 'OpenAI' : 'FreeLLMAPI';
-                            const label = model === 'auto' ? 'Auto' : model === 'auto:fast' ? 'Auto · Fast' : `${providerName} · ${model.replace(/^(gemini|nvidia|groq|openai):/, '')}`;
-                            return <option key={model} value={model}>{label}</option>;
-                          })}
-                        </select>
-                        <ChevronDown size={12} />
-                      </label>
-                      <button
-                        type="button"
-                        className={`send-btn ${isChatBusy ? 'stop' : ''}`}
-                        onClick={isChatBusy ? () => { if (chat) void window.spark.stopAgent(chat.id); } : () => void sendPrompt()}
-                        disabled={!prompt.trim() && !isChatBusy}
-                        title={isChatBusy ? 'Stop' : 'Send'}
-                      >
-                        {isChatBusy ? <Square size={13} /> : <ArrowUp size={15} />}
-                      </button>
-                    </div>
-                  </div>
+              {showJumpToLatest && (
+                <button type="button" className="jump-latest-btn" onClick={jumpToLatest}>
+                  <ArrowDown size={13} /> Jump to latest
+                </button>
+              )}
+
+              {provider.mode === 'shared' && providerConnection === 'disconnected' && externalModels.length === 0 && (
+                <div className="provider-offline-banner" role="status">
+                  <Activity size={14} />
+                  <span>{providerResult || 'Shared Spark Code AI is currently unavailable.'}</span>
+                  <button type="button" className="secondary-btn" onClick={() => setPage('settings')}>Open Settings</button>
                 </div>
-              </div>
+              )}
+
+              <Composer
+                project={project}
+                prompt={prompt}
+                setPrompt={setPrompt}
+                isBusy={isChatBusy}
+                selectedModel={chat?.model || provider.model || 'auto'}
+                selectableModels={selectableModels}
+                onSelectModel={chooseProviderModel}
+                onSend={() => void sendPrompt()}
+                onStop={() => { if (chat) void window.spark.stopAgent(chat.id); }}
+                onAttachWorkspace={() => void addProject()}
+                onNewProject={() => setNewProjectOpen(true)}
+                onDetachWorkspace={detachWorkspace}
+              />
             </section>
 
             {workPanelTab && (
@@ -797,13 +964,64 @@ export default function App() {
                 previewUrl={previewUrl}
                 setPreviewUrl={setPreviewUrl}
                 previewRunning={previewRunning}
+                verification={diffSourceTask?.verification}
                 onError={setError}
+                directorPanelProps={{
+                  run: directorRuns.find(r => r.workspaceRoot === project?.path) || directorRuns[0] || null,
+                  events: (() => {
+                    const activeRun = directorRuns.find(r => r.workspaceRoot === project?.path) || directorRuns[0];
+                    return activeRun ? (directorEvents[activeRun.id] || []) : [];
+                  })(),
+                  config: directorConfig,
+                  hasWorkspace: !!project,
+                  onStart: async (goal: string) => {
+                    if (!project) return;
+                    const run = await window.spark.directorStart({
+                      chatId: chat?.id || 'director',
+                      projectId: project.id,
+                      root: project.path,
+                      prompt: goal,
+                      config: directorConfig,
+                      trusted: true,
+                    });
+                    setDirectorRuns(old => [run, ...old.filter(x => x.id !== run.id)]);
+                    await refreshGit();
+                  },
+                  onPause: async (runId: string) => { await window.spark.directorPause(runId); },
+                  onResume: async (runId: string) => {
+                    const r = await window.spark.directorResume(runId);
+                    setDirectorRuns(old => [r, ...old.filter(x => x.id !== r.id)]);
+                    await refreshGit();
+                  },
+                  onCancel: async (runId: string) => { await window.spark.directorCancel(runId); },
+                  onRetryTask: async (runId: string, taskId: string) => {
+                    const r = await window.spark.directorRetryTask(runId, taskId);
+                    setDirectorRuns(old => [r, ...old.filter(x => x.id !== r.id)]);
+                    await refreshGit();
+                  },
+                  onReassignTask: async (runId: string, taskId: string, workerId: string) => {
+                    const r = await window.spark.directorReassignTask(runId, taskId, workerId);
+                    setDirectorRuns(old => [r, ...old.filter(x => x.id !== r.id)]);
+                  },
+                  onRespondIntegration: async (runId: string, approved: boolean) => {
+                    const r = await window.spark.directorRespondIntegration(runId, approved);
+                    setDirectorRuns(old => [r, ...old.filter(x => x.id !== r.id)]);
+                    await refreshGit();
+                  },
+                  onUndoIntegration: async (runId: string) => {
+                    await window.spark.undoTaskChanges(runId);
+                    await refreshGit();
+                  },
+                  onOpenSettings: () => setPage('settings'),
+                }}
               />
             )}
           </div>
         )}
 
         {error && <div className="toast"><Activity size={15} />{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
+        {workspaceNotice && <div className="toast notice-toast"><FolderOpen size={15} />{workspaceNotice}<button onClick={() => setWorkspaceNotice('')}><X size={14} /></button></div>}
+        {fallbackNotice && <div className="toast notice-toast"><RefreshCw size={15} />{fallbackNotice}<button onClick={() => setFallbackNotice('')}><X size={14} /></button></div>}
         <Approvals requests={approvals} onRespond={respondApproval} />
         <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
         {newProjectOpen && (

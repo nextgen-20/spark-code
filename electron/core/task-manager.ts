@@ -221,9 +221,6 @@ export class TaskManager {
 
     try {
       this.bus.publish(taskId, 'task.started', { model: task.selectedModel });
-      await setStatus('planning');
-      startStage('Planning');
-
       const plan = analyzeRequest(input.prompt, hasWorkspace);
       if (!hasWorkspace && plan.capabilities.needsWorkspace) {
         task.needsWorkspace = true;
@@ -231,25 +228,30 @@ export class TaskManager {
         task.finalResponse = 'To inspect or modify project files, attach a project folder to this chat.';
         await setStatus('interrupted');
         this.bus.publish(taskId, 'task.interrupted', { reason: 'Workspace required.', needsWorkspace: true });
-        completeStage('Planning');
         return task;
       }
+
+      const isLightweight = plan.intent === 'conversation' || (plan.intent === 'coding_knowledge' && !plan.capabilities.needsWorkspace);
       const capabilities = resolveCapabilities(plan, hasWorkspace);
       const selectedTools = selectToolsForBrain(plan, this.toolDefinitions, hasWorkspace);
       const allowedTools = new Set(selectedTools.map(t => String(t.function?.name || '')));
 
       let dirtyFiles = new Set<string>();
       let projectContext = '';
-      if (hasWorkspace) {
+      if (!isLightweight && hasWorkspace) {
+        await setStatus('planning');
+        startStage('Planning');
         this.checkpoints.startTask(taskId, input.root);
         const [mem, git] = await Promise.all([this.workspaces.loadMemory(input.root), inspectGitState(input.root)]);
         dirtyFiles = new Set(git.dirtyFiles);
         projectContext = `${this.workspaces.formatContext(mem)}\nGit: ${git.isRepo ? `branch ${git.branch || 'HEAD'}, ${git.dirtyFiles.length} dirty files` : 'not a git repo'}.`;
+        completeStage('Planning');
       }
-      completeStage('Planning');
 
       await setStatus('running');
-      startStage(hasWorkspace ? 'Executing task' : 'Generating response');
+      if (!isLightweight) {
+        startStage(hasWorkspace ? 'Executing task' : 'Generating response');
+      }
 
       const basePrompt = buildSystemPrompt(plan, input.root, hasWorkspace);
       const systemPrompt = projectContext ? `${basePrompt}\n${projectContext}` : basePrompt;

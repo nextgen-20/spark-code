@@ -1,4 +1,5 @@
 import type { RoutingTier } from './agent-brain';
+import { classifyNetworkError, classifyProviderError } from './core/provider-routing';
 import { clearModelFailure, planModelCandidates, recordModelFailure, type ModelMetadataEntry } from './model-router';
 
 type Config = { mode?:string; baseUrl?:string; localBaseUrl?:string; remoteBaseUrl?:string };
@@ -34,7 +35,7 @@ function errorMessage(status:number, local:boolean, hasKey:boolean) {
   if (status === 404) return 'The configured API URL or model was not found. Check the address and selected model.';
   if (status === 400 || status === 422) return 'The provider rejected this request or model capability.';
   if (status === 429) return 'The provider is rate limited. Try again shortly.';
-  if (status >= 500) return 'The provider is temporarily unavailable.';
+  if (status >= 500) return local ? 'The local AI server encountered an error.' : 'Shared Spark Code AI is temporarily unavailable on the server. Try again later or switch to Local Mode in Settings.';
   return 'The provider request failed.';
 }
 
@@ -74,7 +75,13 @@ async function fetchGuestToken(cfg:Config, installationIdReader?:InstallationIdR
   if (!response.ok) {
     const body = await response.json().catch(()=>null);
     const message = String(body?.error?.message || '');
-    if (response.status === 503) throw new Error(message || 'Guest access is not enabled on this Spark Code server. Sign in in Settings.');
+    if (response.status === 503) {
+      const code = String(body?.error?.code || '');
+      if (code === 'auth_unavailable') {
+        throw new Error('Shared Spark Code AI is currently unavailable on the server. Switch to Local Mode or configure an OpenAI-compatible provider in Settings.');
+      }
+      throw new Error(message || 'Guest access is not enabled on this Spark Code server. Sign in or switch to Local Mode in Settings.');
+    }
     if (response.status === 429) throw new Error(message || 'Too many guest session requests. Try again shortly.');
     throw new Error(message || 'Could not start a guest session.');
   }
@@ -152,17 +159,24 @@ export async function sharedLogout(cfg:Config, credential:CredentialReader) {
   await fetch(`${sharedRoot(cfg)}/auth/logout`, { method:'POST', headers:{authorization:`Bearer ${token}`}, signal:AbortSignal.timeout(10000) }).catch(()=>{});
 }
 
-export async function localChat(cfg:Config, messages:any[], tools:any[], model:string, credential:CredentialReader, abortSignal?:AbortSignal) {
+export async function localChat(cfg:Config, messages:any[], tools:any[], model:string, credential:CredentialReader, abortSignal?:AbortSignal, onDelta?:(text:string)=>void) {
   const key = await credential('freellmapi');
   const headers:Record<string,string> = { 'content-type':'application/json' };
   if (key) headers.authorization = `Bearer ${key}`;
   const signal = abortSignal ? AbortSignal.any([abortSignal, AbortSignal.timeout(125000)]) : AbortSignal.timeout(125000);
+  const base = localBase(cfg);
+  const stream = !!onDelta && !tools.length;
   let response:Response;
   try {
-    response = await fetch(`${localBase(cfg)}/chat/completions`, { method:'POST', headers, body:JSON.stringify({ model:model || 'auto', messages, stream:false, ...(tools.length ? {tools,tool_choice:'auto'} : {}) }), signal });
-  } catch (error:any) { if (abortSignal?.aborted) throw new Error('Task stopped by user.'); throw new Error(error?.name === 'TimeoutError' ? 'FreeLLMAPI timed out. Retry when the server is ready.' : 'FreeLLMAPI is offline. Start it and retry.'); }
-  if (!response.ok) throw new Error(errorMessage(response.status, true, !!key));
-  try { return await response.json(); } catch { throw new Error('FreeLLMAPI returned an invalid chat response.'); }
+    response = await fetch(`${base}/chat/completions`, { method:'POST', headers, body:JSON.stringify({ model:model || 'auto', messages, stream, ...(tools.length ? {tools,tool_choice:'auto'} : {}) }), signal });
+  } catch (error:any) {
+    throw classifyNetworkError(error, 'FreeLLMAPI', !!abortSignal?.aborted, base);
+  }
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw classifyProviderError(response.status, body, 'FreeLLMAPI', model);
+  }
+  try { return await parseChatOrStreamResponse(response, model, onDelta); } catch { throw new Error('FreeLLMAPI returned an invalid chat response.'); }
 }
 
 async function legacyCandidates(cfg:Config, model:string, tier:RoutingTier, credential:CredentialReader, installationIdReader?:InstallationIdReader) {
@@ -176,7 +190,7 @@ async function legacyCandidates(cfg:Config, model:string, tier:RoutingTier, cred
   return planModelCandidates(cached.models, tier, model, cached.metadata);
 }
 
-async function parseChatOrStreamResponse(response:Response, model:string, onDelta?:(text:string)=>void) {
+export async function parseChatOrStreamResponse(response:Response, model:string, onDelta?:(text:string)=>void) {
   const contentType = String(response.headers.get('content-type') || '').toLowerCase();
   if (!contentType.includes('text/event-stream') || !response.body) {
     const json = await response.json();

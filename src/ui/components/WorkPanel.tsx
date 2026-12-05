@@ -11,9 +11,11 @@ import {
   GitBranch,
   LoaderCircle,
   RefreshCw,
+  ShieldCheck,
   Square,
   Terminal,
   Trash2,
+  Users,
   X,
 } from 'lucide-react';
 import CodeMirror from '@uiw/react-codemirror';
@@ -25,9 +27,10 @@ import { css } from '@codemirror/lang-css';
 import { xml } from '@codemirror/lang-xml';
 import { oneDark } from '@codemirror/theme-one-dark';
 import DiffViewer from './DiffViewer';
-import type { FileChangeRecord } from '../../../electron/core/contracts';
+import DirectorPanel from './DirectorPanel';
+import type { DirectorConfig, DirectorEvent, DirectorRunRecord, FileChangeRecord, VerificationResult } from '../../../electron/core/contracts';
 
-export type WorkTab = 'diff' | 'code' | 'terminal' | 'preview';
+export type WorkTab = 'diff' | 'code' | 'terminal' | 'preview' | 'verification' | 'director';
 
 const extFor = (f: string) => {
   const e = f.split('.').pop()?.toLowerCase();
@@ -74,14 +77,31 @@ type Props = {
   previewUrl: string;
   setPreviewUrl: (u: string) => void;
   previewRunning: boolean;
+  verification?: VerificationResult | null;
   onError: (msg: string) => void;
+  directorPanelProps?: {
+    run: DirectorRunRecord | null;
+    events: DirectorEvent[];
+    config: DirectorConfig;
+    hasWorkspace: boolean;
+    onStart: (prompt: string) => Promise<void>;
+    onPause: (runId: string) => Promise<void>;
+    onResume: (runId: string) => Promise<void>;
+    onCancel: (runId: string) => Promise<void>;
+    onRetryTask: (runId: string, taskId: string) => Promise<void>;
+    onReassignTask: (runId: string, taskId: string, workerId: string) => Promise<void>;
+    onRespondIntegration: (runId: string, approved: boolean) => Promise<void>;
+    onUndoIntegration: (runId: string) => Promise<void>;
+    onOpenSettings: () => void;
+  };
 };
 
 export default function WorkPanel({
   tab, onTabChange, onClose, project, tree, setTree, openFiles, setOpenFiles,
   filePath, setFilePath, onOpenFile, onSaveFile, diffs, gitStatus, gitDiff,
   onRefreshGit, onUndoFile, onApplyFile, onUndoTask, tasks, setTasks, command,
-  setCommand, onRunTerminal, previewUrl, setPreviewUrl, previewRunning, onError,
+  setCommand, onRunTerminal, previewUrl, setPreviewUrl, previewRunning, verification, onError,
+  directorPanelProps,
 }: Props) {
   const activeFile = openFiles.find(f => f.path === filePath);
 
@@ -100,6 +120,12 @@ export default function WorkPanel({
           </button>
           <button type="button" className={tab === 'preview' ? 'active' : ''} onClick={() => onTabChange('preview')}>
             <ExternalLink size={13} /> Preview
+          </button>
+          <button type="button" className={tab === 'verification' ? 'active' : ''} onClick={() => onTabChange('verification')}>
+            <ShieldCheck size={13} /> Verification
+          </button>
+          <button type="button" className={tab === 'director' ? 'active' : ''} onClick={() => onTabChange('director')}>
+            <Users size={13} /> Director
           </button>
         </div>
         <button type="button" className="icon-btn" title="Close work panel" onClick={onClose}>
@@ -120,6 +146,10 @@ export default function WorkPanel({
             onApplyFile={onApplyFile}
             onUndoTask={onUndoTask}
           />
+        )}
+
+        {tab === 'director' && directorPanelProps && (
+          <DirectorPanel {...directorPanelProps} />
         )}
 
         {tab === 'code' && (
@@ -196,6 +226,39 @@ export default function WorkPanel({
               <button type="button" className="icon-btn" onClick={() => window.spark.openPreview(previewUrl).then((u: string) => window.open(u, '_blank'))}><ExternalLink size={14} /></button>
             </div>
             {project ? <iframe id="preview-frame" title="Localhost preview" src={previewUrl} /> : <div className="empty-panel"><ExternalLink size={25} /><p>Attach a workspace to start</p></div>}
+          </div>
+        )}
+
+        {tab === 'verification' && (
+          <div className="diff-layout">
+            <div className="diff-heading">
+              <div>
+                <h2>Verification</h2>
+                <p>{verification ? `${verification.status.replaceAll('_', ' ')} · ${verification.reason}` : 'Verification checks run after coding tasks.'}</p>
+              </div>
+            </div>
+            {verification?.checks?.length ? (
+              <div className="task-list">
+                {verification.checks.map((chk, idx) => (
+                  <div className="task-card" key={idx}>
+                    <div className="task-head">
+                      <span className={`task-state ${chk.status === 'PASS' ? 'completed' : 'failed'}`}>
+                        {chk.status === 'PASS' ? <Check size={13} /> : <Activity size={13} />} {chk.status}
+                      </span>
+                      <code>{chk.command}</code>
+                      <span className="task-exit">exit {chk.exitCode ?? '?'} · {(chk.durationMs / 1000).toFixed(1)}s</span>
+                    </div>
+                    {chk.outputTail && <pre>{chk.outputTail}</pre>}
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="empty-panel">
+                <ShieldCheck size={25} />
+                <p>{verification ? verification.status.replaceAll('_', ' ') : 'No verification run yet'}</p>
+                <small>{verification?.reason || 'Automated checks appear here when the agent verifies changes.'}</small>
+              </div>
+            )}
           </div>
         )}
       </div>

@@ -13,6 +13,15 @@ import { TaskStore } from './core/task-store';
 import { WorkspaceManager } from './core/workspace-manager';
 import { ApprovalManager } from './core/approval-manager';
 import { TaskManager, type ToolExecutor } from './core/task-manager';
+import { DirectorStore } from './core/director-store';
+import { DirectorService, defaultDirectorConfig } from './core/director-service';
+import { classifyNetworkError, classifyProviderError, executeWithProviderFallback, ProviderRequestError } from './core/provider-routing';
+import {
+  callPersonalProviderChat,
+  discoverPersonalModels,
+  PERSONAL_PROVIDERS,
+  type PersonalProviderId,
+} from './core/personal-providers';
 import type { PermissionDecision } from './core/contracts';
 
 type Message = { role: 'system'|'user'|'assistant'|'tool'; content: string; tool_call_id?: string; name?: string; tool_calls?: any[] };
@@ -23,10 +32,18 @@ const dbDir = () => app.getPath('userData');
 const changeManager = new ChangeManager(path.join(app.getPath('userData'), 'checkpoints'));
 const eventBus = new EventBus();
 const taskStore = new TaskStore(app.getPath('userData'));
+const directorStore = new DirectorStore(app.getPath('userData'));
 const workspaceManager = new WorkspaceManager(path.join(app.getPath('userData'), 'project-memory'));
 const approvalManager = new ApprovalManager();
 const activeRuns = new Map<string, { controller: AbortController; processes: Set<ChildProcessWithoutNullStreams> }>();
 const defaultSparkApiUrl = 'https://spark-code-atiu.onrender.com';
+const defaultOpenRouterBaseUrl = 'https://openrouter.ai/api/v1';
+const defaultGeminiBaseUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+const externalModelCache = new Map<string, { ids: string[]; expiresAt: number }>();
+function openrouterBase(cfg:any){const raw=String(cfg.openrouterBaseUrl||defaultOpenRouterBaseUrl).trim();let u:URL;try{u=new URL(raw);}catch{throw Error('The OpenRouter URL is invalid.');}if(u.protocol!=='https:'&&!(u.hostname==='localhost'||u.hostname==='127.0.0.1'))throw Error('OpenRouter must use HTTPS.');if(u.username||u.password||u.search||u.hash)throw Error('The OpenRouter URL is invalid.');return u.toString().replace(/\/$/,'');}
+async function openrouterModels(baseUrl?:string){const cfg=await providerConfig();const key=await externalKey('openrouter');if(!key)return [];const base=openrouterBase({...cfg,openrouterBaseUrl:baseUrl||cfg.openrouterBaseUrl});try{const response=await fetch(`${base}/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok)return [];const result=await response.json();const ids=Array.isArray(result.data)?result.data.map((item:any)=>`openrouter:${item.id}`).filter((id:string)=>typeof id==='string'):[];externalModelCache.set(`openrouter:${base}`,{ids:ids.map((id:string)=>id.slice('openrouter:'.length)),expiresAt:Date.now()+60_000});return ids;}catch{return [];}}
+async function testOpenRouterProvider(baseUrl?:string){const key=await externalKey('openrouter');if(!key)return {ok:false,models:[],message:'Save an OpenRouter API key first.'};const cfg=await providerConfig();const base=openrouterBase({...cfg,openrouterBaseUrl:baseUrl||cfg.openrouterBaseUrl});try{const response=await fetch(`${base}/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok){const body=await response.json().catch(()=>null);throw classifyProviderError(response.status,body,'OpenRouter');}const result=await response.json();const models=Array.isArray(result.data)?result.data.map((item:any)=>`openrouter:${item.id}`):[];externalModelCache.set(`openrouter:${base}`,{ids:models.map((id:string)=>id.slice('openrouter:'.length)),expiresAt:Date.now()+60_000});return {ok:models.length>0,models,message:models.length?`OpenRouter connected (${models.length} models).`:'Connected, but no models returned.'};}catch(e:any){return {ok:false,models:[],message:e?.message||'Could not connect to OpenRouter.'};}}
+async function verifyModelAvailable(kind:'openai'|'openrouter',baseUrl:string,key:string,modelId:string,label:string){if(!modelId||modelId==='auto')return;const cacheKey=`${kind}:${baseUrl}`;let cached=externalModelCache.get(cacheKey);if(!cached||cached.expiresAt<=Date.now()){const endpoint=kind==='openrouter'?`${baseUrl}/models`:`${baseUrl}/v1/models`;let resp:Response;try{resp=await fetch(endpoint,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(12000)});}catch{return;}if(resp.status===401||resp.status===403){const body=await resp.json().catch(()=>null);throw classifyProviderError(resp.status,body,label,modelId);}if(resp.ok){const data=await resp.json().catch(()=>null);if(Array.isArray(data?.data)){cached={ids:data.data.map((m:any)=>String(m?.id||'')).filter(Boolean),expiresAt:Date.now()+60_000};externalModelCache.set(cacheKey,cached);}}}if(cached&&cached.ids.length>0&&!cached.ids.includes(modelId)){throw new ProviderRequestError(`Model "${modelId}" is not available on ${label}.`,'model_unavailable',true,404);}}
 const defaultLocalFreeLLMApiUrl = 'http://127.0.0.1:31415/v1';
 const dataFile = () => path.join(dbDir(), 'spark-data.json');
 const sessionFile = () => path.join(dbDir(), 'client-session-id');
@@ -34,10 +51,10 @@ const externalSecretFile = () => path.join(dbDir(), 'external-credentials.enc');
 function secureCredentialStoreAvailable(){return safeStorage.isEncryptionAvailable()&&(process.platform!=='linux'||['gnome_libsecret','kwallet','kwallet5','kwallet6'].includes(safeStorage.getSelectedStorageBackend?.()||''));}
 async function readExternalCredentials():Promise<Record<string,string>>{try{if(!secureCredentialStoreAvailable())return {};const encrypted=await fs.readFile(externalSecretFile());return JSON.parse(safeStorage.decryptString(encrypted));}catch{return {};}}
 async function externalKey(provider='openai'){return (await readExternalCredentials())[provider]||'';}
-async function saveExternalKey(provider:string,key:string){if(!['openai','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');if(!secureCredentialStoreAvailable())throw Error('Secure OS credential storage is unavailable on this device.');if(typeof key!=='string'||key.trim().length<8||key.length>4096)throw Error('Enter a valid credential.');const current=await readExternalCredentials();current[provider]=key.trim();await fs.mkdir(dbDir(),{recursive:true});await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});}
-async function removeExternalKey(provider:string){if(!['openai','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');const current=await readExternalCredentials();delete current[provider];if(Object.keys(current).length)await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});else await fs.unlink(externalSecretFile()).catch(()=>{});}
+async function saveExternalKey(provider:string,key:string){if(!['openai','openrouter','gemini','groq','custom','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');if(!secureCredentialStoreAvailable())throw Error('Secure OS credential storage is unavailable on this device.');if(typeof key!=='string'||key.trim().length<8||key.length>4096)throw Error('Enter a valid credential.');const current=await readExternalCredentials();current[provider]=key.trim();await fs.mkdir(dbDir(),{recursive:true});await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});}
+async function removeExternalKey(provider:string){if(!['openai','openrouter','gemini','groq','custom','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');const current=await readExternalCredentials();delete current[provider];if(Object.keys(current).length)await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});else await fs.unlink(externalSecretFile()).catch(()=>{});}
 async function clientSessionId(){try{return (await fs.readFile(sessionFile(),'utf8')).trim();}catch{const id=randomUUID();await fs.mkdir(dbDir(),{recursive:true});await fs.writeFile(sessionFile(),id,{mode:0o600});return id;}}
-const loadData = async () => { try { const data=JSON.parse(await fs.readFile(dataFile(),'utf8'));const p=data.provider||{};const legacyUrl=p.remoteBaseUrl||p.baseUrl||process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;p.mode=p.mode==='local'?'local':'shared';p.localBaseUrl=p.localBaseUrl||defaultLocalFreeLLMApiUrl;p.remoteBaseUrl=legacyUrl==='http://localhost:3001/v1'?process.env.SPARK_CODE_API_URL||defaultSparkApiUrl:legacyUrl;p.baseUrl=p.mode==='local'?p.localBaseUrl:p.remoteBaseUrl;p.localModel=p.localModel||'auto';p.remoteModel=p.remoteModel||((p.model&&p.model!=='auto'&&!p.model.includes(':'))?p.model:'auto');p.model=p.mode==='local'?(p.localModel||'auto'):(p.remoteModel||'auto');p.selectedProvider=p.mode==='local'?'local':p.selectedProvider||'auto';p.name=p.mode==='local'?'FreeLLMAPI (Local)':'Shared AI';p.fallbackModels=Array.isArray(p.fallbackModels)?p.fallbackModels:[];p.maxFallbackAttempts=Number.isFinite(p.maxFallbackAttempts)?Math.max(0,Math.min(5,p.maxFallbackAttempts)):2;if(p.model==='')p.model=p.mode==='local'?'auto':'auto';data.provider=p;return data; } catch { const remote=process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;return { projects:[], chats:[], provider:{ name:'Shared AI',mode:'shared',baseUrl:remote,remoteBaseUrl:remote,localBaseUrl:defaultLocalFreeLLMApiUrl,model:'auto',remoteModel:'auto',localModel:'auto',selectedProvider:'auto',fallbackModels:[],maxFallbackAttempts:2,externalBaseUrl:'https://api.openai.com' } }; } };
+const loadData = async () => { try { const data=JSON.parse(await fs.readFile(dataFile(),'utf8'));const p=data.provider||{};const legacyUrl=p.remoteBaseUrl||p.baseUrl||process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;const isPersonal=p.mode==='personal'||p.mode==='local';p.mode=isPersonal?(p.mode==='local'?'local':'personal'):'shared';p.personalProvider=p.personalProvider||'freellm';p.baseUrlsByProvider=p.baseUrlsByProvider&&typeof p.baseUrlsByProvider==='object'?p.baseUrlsByProvider:{};p.localBaseUrl=p.localBaseUrl||defaultLocalFreeLLMApiUrl;p.remoteBaseUrl=legacyUrl==='http://localhost:3001/v1'?process.env.SPARK_CODE_API_URL||defaultSparkApiUrl:legacyUrl;p.baseUrl=isPersonal?p.localBaseUrl:p.remoteBaseUrl;p.localModel=p.localModel||'auto';p.remoteModel=p.remoteModel||((p.model&&p.model!=='auto')?p.model:'auto');p.model=isPersonal?(p.personalModel||p.localModel||'auto'):(p.remoteModel||'auto');p.selectedProvider=isPersonal?p.personalProvider:p.selectedProvider||'auto';p.name=isPersonal?'Personal API Key':'Shared AI';p.fallbackModels=Array.isArray(p.fallbackModels)?p.fallbackModels:[];p.maxFallbackAttempts=Number.isFinite(p.maxFallbackAttempts)?Math.max(0,Math.min(5,p.maxFallbackAttempts)):2;if(p.model==='')p.model='auto';data.provider=p;return data; } catch { const remote=process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;return { projects:[], chats:[], provider:{ name:'Shared AI',mode:'shared',personalProvider:'gemini',baseUrlsByProvider:{},baseUrl:remote,remoteBaseUrl:remote,localBaseUrl:defaultLocalFreeLLMApiUrl,model:'auto',remoteModel:'auto',localModel:'auto',selectedProvider:'auto',fallbackModels:[],maxFallbackAttempts:2,externalBaseUrl:'https://api.openai.com' } }; } };
 const saveData = async (data:any) => fs.writeFile(dataFile(), JSON.stringify(data,null,2), { mode:0o600 });
 function send(channel:string,payload:any){ win?.webContents.send(channel,payload); }
 function createWindow(){ win=new BrowserWindow({width:1440,height:960,minWidth:950,minHeight:650,backgroundColor:'#10100f',title:'Spark Code',icon:path.join(app.getAppPath(),'assets','brand','spark-mark-256.png'),webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}}); if(process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL); else win.loadFile(path.join(__dirname,'../dist/index.html')); }
@@ -74,6 +91,52 @@ ipcMain.handle('external:save',async(_,key:string)=>{await saveExternalKey('open
 ipcMain.handle('external:remove',async()=>{await removeExternalKey('openai');return {configured:false,secureStorage:secureCredentialStoreAvailable()};});
 ipcMain.handle('external:test',async(_,baseUrl:string)=>testExternalProvider(baseUrl));
 ipcMain.handle('external:models',async(_,baseUrl:string)=>externalModels(baseUrl));
+ipcMain.handle('openrouter:status',async()=>({configured:!!(await externalKey('openrouter')),secureStorage:secureCredentialStoreAvailable()}));
+ipcMain.handle('openrouter:save',async(_,key:string)=>{await saveExternalKey('openrouter',key);return {configured:true,secureStorage:true};});
+ipcMain.handle('openrouter:remove',async()=>{await removeExternalKey('openrouter');return {configured:false,secureStorage:secureCredentialStoreAvailable()};});
+ipcMain.handle('openrouter:test',async(_,baseUrl?:string)=>testOpenRouterProvider(baseUrl));
+ipcMain.handle('openrouter:models',async(_,baseUrl?:string)=>openrouterModels(baseUrl));
+ipcMain.handle('gemini:status',async()=>({configured:!!(await externalKey('gemini')),secureStorage:secureCredentialStoreAvailable()}));
+ipcMain.handle('gemini:save',async(_,key:string)=>{await saveExternalKey('gemini',key);return {configured:true,secureStorage:true};});
+ipcMain.handle('gemini:remove',async()=>{await removeExternalKey('gemini');return {configured:false,secureStorage:secureCredentialStoreAvailable()};});
+ipcMain.handle('gemini:test',async(_,baseUrl?:string)=>testGeminiProvider(baseUrl));
+ipcMain.handle('gemini:models',async(_,baseUrl?:string)=>geminiModels(baseUrl));
+ipcMain.handle('personal:status',async()=>{
+  const creds=await readExternalCredentials();
+  return {
+    secureStorage:secureCredentialStoreAvailable(),
+    configured:Object.fromEntries((Object.keys(PERSONAL_PROVIDERS) as PersonalProviderId[]).map(id=>[id,!!creds[PERSONAL_PROVIDERS[id].keySlot]])),
+  };
+});
+ipcMain.handle('personal:save-key',async(_,id:PersonalProviderId,key:string)=>{
+  const desc=PERSONAL_PROVIDERS[id];
+  if(!desc)throw Error('Unsupported provider.');
+  await saveExternalKey(desc.keySlot,key);
+  return {configured:true,secureStorage:true};
+});
+ipcMain.handle('personal:remove-key',async(_,id:PersonalProviderId)=>{
+  const desc=PERSONAL_PROVIDERS[id];
+  if(!desc)throw Error('Unsupported provider.');
+  await removeExternalKey(desc.keySlot);
+  return {configured:false,secureStorage:secureCredentialStoreAvailable()};
+});
+ipcMain.handle('personal:test',async(_,id:PersonalProviderId,customUrl?:string)=>{
+  const desc=PERSONAL_PROVIDERS[id];
+  if(!desc)return {ok:false,models:[],discoverySupported:true,message:'Unsupported provider.'};
+  const key=await externalKey(desc.keySlot);
+  const cfg=await providerConfig();
+  const url=customUrl ?? cfg.baseUrlsByProvider?.[id] ?? (id==='freellm'?cfg.localBaseUrl:id==='openai'?cfg.externalBaseUrl:id==='gemini'?cfg.geminiBaseUrl:id==='openrouter'?cfg.openrouterBaseUrl:undefined);
+  return discoverPersonalModels(id,key,url);
+});
+ipcMain.handle('personal:models',async(_,id:PersonalProviderId,customUrl?:string)=>{
+  const desc=PERSONAL_PROVIDERS[id];
+  if(!desc)return [];
+  const key=await externalKey(desc.keySlot);
+  const cfg=await providerConfig();
+  const url=customUrl ?? cfg.baseUrlsByProvider?.[id] ?? (id==='freellm'?cfg.localBaseUrl:id==='openai'?cfg.externalBaseUrl:id==='gemini'?cfg.geminiBaseUrl:id==='openrouter'?cfg.openrouterBaseUrl:undefined);
+  const res=await discoverPersonalModels(id,key,url);
+  return res.models;
+});
 ipcMain.handle('github:start',()=>startGitHubLogin());
 ipcMain.handle('github:status',()=>githubStatus());
 ipcMain.handle('github:disconnect',async()=>{await removeExternalKey('github');send('github:event',{status:'disconnected'});return true;});
@@ -98,6 +161,18 @@ ipcMain.handle('changes:undo-file',async(_,root:string,rec:{path:string;before:s
 ipcMain.handle('changes:apply-file',async(_,root:string,rec:{path:string;after:string})=>changeManager.applyFile(root,rec.path,rec.after));
 ipcMain.handle('changes:undo-task',async(_,taskId:string)=>changeManager.undoTask(taskId));
 ipcMain.handle('workspace:info',async(_,root:string)=>inspectProject(root));
+ipcMain.handle('director:default-config',()=>defaultDirectorConfig());
+ipcMain.handle('director:list',(_,chatId?:string)=>directorService.listRuns(chatId));
+ipcMain.handle('director:get',(_,runId:string)=>directorService.getRun(runId));
+ipcMain.handle('director:events',(_,runId:string)=>directorService.getEvents(runId));
+ipcMain.handle('director:start',async(_,input)=>directorService.startRun(input));
+ipcMain.handle('director:pause',(_,runId:string)=>directorService.pauseRun(runId));
+ipcMain.handle('director:resume',async(_,runId:string)=>directorService.resumeRun(runId));
+ipcMain.handle('director:cancel',(_,runId:string)=>directorService.cancelRun(runId));
+ipcMain.handle('director:retry-task',async(_,runId:string,taskId:string)=>directorService.retryTask(runId,taskId));
+ipcMain.handle('director:reassign-task',async(_,runId:string,taskId:string,workerId:string)=>directorService.reassignTask(runId,taskId,workerId));
+ipcMain.handle('director:respond-integration',async(_,runId:string,approved:boolean)=>directorService.respondIntegration(runId,approved));
+ipcMain.handle('director:update-config',async(_,runId:string,patch:any)=>directorService.updateRunConfig(runId,patch));
 
 const definitions=[{type:'function',function:{name:'list_files',description:'List files and folders inside the selected workspace.',parameters:{type:'object',properties:{path:{type:'string',description:'Relative folder path, default .'}},required:[]}}},{type:'function',function:{name:'read_file',description:'Read a text file from the selected workspace.',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}},{type:'function',function:{name:'search_files',description:'Search text in workspace files.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},{type:'function',function:{name:'write_file',description:'Create or replace a file inside the selected workspace. File changes are shown in the diff panel.',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},{type:'function',function:{name:'run_command',description:'Run a normal developer command (tests, build, git). Destructive or credential-access commands are blocked.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}},{type:'function',function:{name:'start_dev_server',description:'Start a web app or local preview server as a persistent background task. Use this after building a web app; Spark will detect its localhost URL and open Preview.',parameters:{type:'object',properties:{command:{type:'string',description:'The project dev-server command, such as npm run dev'}},required:['command']}}},{type:'function',function:{name:'get_task_output',description:'Inspect output and status for a background task started by Spark.',parameters:{type:'object',properties:{taskId:{type:'string'}},required:['taskId']}}},{type:'function',function:{name:'git_status',description:'Get current git status and diff summary.',parameters:{type:'object',properties:{},required:[]}}}];
 async function ipcMainCallList(root:string,rel:string){const dir=await checkedPath(root,rel);return (await fs.readdir(dir,{withFileTypes:true})).filter(e=>!['node_modules','.git','.next','dist'].includes(e.name)).map(e=>`${e.isDirectory()?'dir':'file'} ${path.relative(root,path.join(dir,e.name)).replaceAll('\\','/')}`);}
@@ -107,7 +182,10 @@ async function providerConfig(){const d=await loadData();return d.provider||{nam
 function apiBase(cfg:any){const configured=String(process.env.SPARK_CODE_API_URL||cfg.baseUrl||defaultSparkApiUrl).trim();if(!configured)throw Error('Spark Code AI service is not configured yet.');let url:URL;try{url=new URL(configured);}catch{throw Error('Spark Code AI service is not configured correctly.');}if(url.protocol!=='https:'&&!(url.hostname==='localhost'||url.hostname==='127.0.0.1'))throw Error('Spark Code AI service must use HTTPS.');return url.toString().replace(/\/$/,'').replace(/\/v1$/,'');}
 function externalBase(cfg:any){const raw=String(cfg.externalBaseUrl||'https://api.openai.com/v1').trim();let url:URL;try{url=new URL(raw);}catch{throw Error('The external provider URL is invalid.');}if(url.protocol!=='https:'&&!(url.hostname==='localhost'||url.hostname==='127.0.0.1'))throw Error('External providers must use HTTPS.');if(url.username||url.password||url.search||url.hash)throw Error('The external provider URL is invalid.');return url.toString().replace(/\/$/,'').replace(/\/v1$/,'');}
 async function externalModels(baseUrl?:string){const cfg=await providerConfig();const key=await externalKey();if(!key)return [];try{const response=await fetch(externalBase({...cfg,externalBaseUrl:baseUrl||cfg.externalBaseUrl})+'/v1/models',{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok)return [];const result=await response.json();return Array.isArray(result.data)?result.data.map((item:any)=>`openai:${item.id}`).filter((id:string)=>typeof id==='string'):[];}catch{return [];}}
-async function testExternalProvider(baseUrl:string){const configured=await externalKey();if(!configured)return {ok:false,models:[],message:'Save an OpenAI-compatible provider key first.'};const models=await externalModels(baseUrl);return {ok:models.length>0,models,message:models.length?'External provider is available.':'Could not load models from that provider.'};}
+async function testExternalProvider(baseUrl:string){const key=await externalKey();if(!key)return {ok:false,models:[],message:'Save an OpenAI-compatible provider key first.'};const cfg=await providerConfig();const base=externalBase({...cfg,externalBaseUrl:baseUrl||cfg.externalBaseUrl});try{const response=await fetch(`${base}/v1/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok){const body=await response.json().catch(()=>null);throw classifyProviderError(response.status,body,'External provider');}const result=await response.json();const models=Array.isArray(result.data)?result.data.map((item:any)=>`openai:${item.id}`).filter((id:string)=>typeof id==='string'):[];externalModelCache.set(`openai:${base}`,{ids:models.map((id:string)=>id.slice('openai:'.length)),expiresAt:Date.now()+60_000});return {ok:models.length>0,models,message:models.length?`External provider connected (${models.length} models).`:'Connected, but no models were returned.'};}catch(e:any){const err=e instanceof ProviderRequestError?e:classifyNetworkError(e,'External provider',false,base);return {ok:false,models:[],message:err.message};}}
+function geminiBase(cfg:any){const raw=String(cfg.geminiBaseUrl||defaultGeminiBaseUrl).trim();let u:URL;try{u=new URL(raw);}catch{throw Error('The Gemini API URL is invalid.');}if(u.protocol!=='https:'&&!(u.hostname==='localhost'||u.hostname==='127.0.0.1'))throw Error('Gemini API must use HTTPS.');if(u.username||u.password||u.search||u.hash)throw Error('The Gemini API URL is invalid.');return u.toString().replace(/\/$/,'');}
+async function geminiModels(baseUrl?:string){const cfg=await providerConfig();const key=await externalKey('gemini');if(!key)return [];const base=geminiBase({...cfg,geminiBaseUrl:baseUrl||cfg.geminiBaseUrl});try{const response=await fetch(`${base}/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok)return [];const result=await response.json();const ids=Array.isArray(result.data)?result.data.map((item:any)=>`gemini:${String(item.id||'').replace(/^models\//,'')}`).filter((id:string)=>id!=='gemini:'):[];externalModelCache.set(`gemini:${base}`,{ids:ids.map((id:string)=>id.slice('gemini:'.length)),expiresAt:Date.now()+60_000});return ids;}catch{return [];}}
+async function testGeminiProvider(baseUrl?:string){const key=await externalKey('gemini');if(!key)return {ok:false,models:[],message:'Save a Gemini API key first.'};const cfg=await providerConfig();const base=geminiBase({...cfg,geminiBaseUrl:baseUrl||cfg.geminiBaseUrl});try{const response=await fetch(`${base}/models`,{headers:{authorization:`Bearer ${key}`},signal:AbortSignal.timeout(15000)});if(!response.ok){const body=await response.json().catch(()=>null);throw classifyProviderError(response.status,body,'Gemini');}const result=await response.json();const models=Array.isArray(result.data)?result.data.map((item:any)=>`gemini:${String(item.id||'').replace(/^models\//,'')}`).filter((id:string)=>id!=='gemini:'):[];externalModelCache.set(`gemini:${base}`,{ids:models.map((id:string)=>id.slice('gemini:'.length)),expiresAt:Date.now()+60_000});return {ok:models.length>0,models,message:models.length?`Gemini connected (${models.length} models).`:'Connected, but no models were returned.'};}catch(e:any){const err=e instanceof ProviderRequestError?e:classifyNetworkError(e,'Gemini',false,base);return {ok:false,models:[],message:err.message};}}
 let githubDevice:{deviceCode:string;clientId:string;interval:number;expiresAt:number}|null=null;
 async function startGitHubLogin(){const clientId=String(process.env.SPARK_GITHUB_CLIENT_ID||'').trim();if(!clientId)return {ok:false,message:'GitHub sign-in is not configured for this build.'};if(!secureCredentialStoreAvailable())return {ok:false,message:'Secure OS credential storage is unavailable on this device.'};try{const response=await fetch('https://github.com/login/device/code',{method:'POST',headers:{accept:'application/json','content-type':'application/json'},body:JSON.stringify({client_id:clientId,scope:'read:user'}),signal:AbortSignal.timeout(15000)});if(!response.ok)throw Error();const data=await response.json();if(!data.device_code||!data.user_code||!data.verification_uri)throw Error();githubDevice={deviceCode:data.device_code,clientId,interval:Math.max(5,Number(data.interval)||5),expiresAt:Date.now()+Math.min(1800,Number(data.expires_in)||900)*1000};if(new URL(data.verification_uri).origin!=='https://github.com')throw Error();await shell.openExternal(data.verification_uri);void pollGitHubLogin();return {ok:true,userCode:data.user_code,verificationUri:data.verification_uri,expiresIn:Math.min(1800,Number(data.expires_in)||900)};}catch{return {ok:false,message:'Could not start GitHub sign-in. Please try again later.'};}}
 async function pollGitHubLogin(){const flow=githubDevice;if(!flow)return;while(githubDevice===flow&&Date.now()<flow.expiresAt){await new Promise(resolve=>setTimeout(resolve,flow.interval*1000));try{const response=await fetch('https://github.com/login/oauth/access_token',{method:'POST',headers:{accept:'application/json','content-type':'application/json'},body:JSON.stringify({client_id:flow.clientId,device_code:flow.deviceCode,grant_type:'urn:ietf:params:oauth:grant-type:device_code'}),signal:AbortSignal.timeout(15000)});const data=await response.json();if(data.access_token){await saveExternalKey('github',data.access_token);githubDevice=null;const status=await githubStatus();send('github:event',{status:'connected',login:status.login});return;}if(data.error==='slow_down'){flow.interval+=5;continue;}if(data.error==='authorization_pending')continue;githubDevice=null;send('github:event',{status:'error',message:'GitHub sign-in was cancelled or expired.'});return;}catch{continue;}}if(githubDevice===flow){githubDevice=null;send('github:event',{status:'error',message:'GitHub sign-in expired. Please try again.'});}}
@@ -117,9 +195,85 @@ async function githubRepositories(){try{const repos=await githubApi('/user/repos
 async function githubBranches(repo:string){if(typeof repo!=='string'||!/^[-\w.]+\/[-\w.]+$/.test(repo))return [];try{const rows=await githubApi(`/repos/${repo.split('/').map(encodeURIComponent).join('/')}/branches?per_page=100`);return Array.isArray(rows)?rows.map((b:any)=>String(b.name)):[];}catch{return [];}}
 async function cloneGitHubRepo(repo:string){if(typeof repo!=='string'||!/^[-\w.]+\/[-\w.]+$/.test(repo))throw Error('Choose a valid GitHub repository.');const metadata=await githubApi(`/repos/${repo.split('/').map(encodeURIComponent).join('/')}`);const folder=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory'],title:'Choose where to clone this repository'});if(folder.canceled||!folder.filePaths[0])return null;const destination=path.join(folder.filePaths[0],repo.split('/')[1]);try{await fs.access(destination);throw Error('A folder with that repository name already exists at the chosen location.');}catch(e:any){if(e.code!=='ENOENT')throw e;}await new Promise<void>((resolve,reject)=>{const child=spawn('git',['clone',`https://github.com/${repo}.git`,destination],{windowsHide:true});let stderr='';child.stderr.on('data',data=>stderr+=data.toString());child.on('error',reject);child.on('close',code=>code===0?resolve():reject(Error(stderr.includes('Authentication failed')?'Git authentication failed. Sign in with Git Credential Manager and try again.':'Could not clone this repository. Check Git and your repository access.')));});return {id:randomUUID(),name:path.basename(destination),path:destination};}
 function retryableProviderError(status:number){return status===408||status===409||status===429||status>=500;}
-async function callOneModel(messages:Message[],toolsArg:boolean|any[],model:string,cfg:any,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){const activeTools=Array.isArray(toolsArg)?toolsArg:(toolsArg?definitions:[]);if(cfg.mode==="local"&&!model.startsWith("openai:"))return localChat(cfg,messages,activeTools,model,externalKey,abortSignal);if(cfg.mode!=="local"&&!model.startsWith("openai:")){const prefix=model.split(":")[0];const provider=["gemini","nvidia","groq"].includes(prefix)?prefix:cfg.selectedProvider||"auto";return requestSharedChat(cfg,messages,activeTools,model,provider,externalKey,clientSessionId,tier,abortSignal,onDelta);}const external=model.startsWith('openai:');const actualModel=external?model.slice('openai:'.length):model;const reqSignal=abortSignal?AbortSignal.any([abortSignal,AbortSignal.timeout(125000)]):AbortSignal.timeout(125000);if(external){const key=await externalKey();if(!key)throw Error('Add an OpenAI-compatible API key in Settings to use this model.');const response=await fetch(externalBase(cfg)+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json',authorization:`Bearer ${key}`},body:JSON.stringify({model:actualModel,messages,...(activeTools.length?{tools:activeTools,tool_choice:'auto'}:{})}),signal:reqSignal});if(!response.ok){const body=await response.json().catch(()=>null);const code=String(body?.error?.code||body?.error?.type||'').toLowerCase();const error:any=new Error(response.status===401||response.status===403?'External provider authentication failed.':response.status===400&&!/quota|rate.?limit/.test(code)?'External provider rejected this request.':'External provider is temporarily unavailable.');error.retryable=retryableProviderError(response.status)||/quota|rate.?limit/.test(code);throw error;}return response.json();}
-const response=await fetch(apiBase(cfg)+'/v1/chat/completions',{method:'POST',headers:{'content-type':'application/json','x-spark-session':await clientSessionId()},signal:reqSignal,body:JSON.stringify({model,messages,...(activeTools.length?{tools:activeTools,tool_choice:'auto'}:{})})});if(response.headers.get('x-spark-fallback')==='true')send('agent:event',{text:`Switched to fallback model ${response.headers.get('x-spark-model')||''}.`});if(!response.ok){const body=await response.json().catch(()=>null);const code=String(body?.error?.code||'');const error:any=new Error(response.status===400?'Spark Code AI service rejected the request.':response.status===401||response.status===403?'Spark Code AI service authentication failed.':response.status===429?'Spark Code AI service is busy. Please try again shortly.':'Spark Code AI service is temporarily unavailable. Please try again shortly.');error.retryable=response.status===408||response.status===409||response.status===429||response.status>=500||(response.status===404&&code==='model_unavailable');throw error;}return response.json();}
-async function callFreeLLM(messages:Message[],toolsArg:boolean|any[]=true,model?:string,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){const cfg=await providerConfig();if(cfg.mode==="shared"&&!String(model||cfg.model||"auto").startsWith("openai:"))return callOneModel(messages,toolsArg,model||cfg.model||"auto",cfg,tier,abortSignal,onDelta);const primary=model||cfg.model;const order=[primary,...(Array.isArray(cfg.fallbackModels)?cfg.fallbackModels:[])].filter((item:string,index:number,all:string[])=>typeof item==='string'&&item&&all.indexOf(item)===index).slice(0,Math.max(0,Math.min(5,Number(cfg.maxFallbackAttempts??2)))+1);let lastError:any;for(let i=0;i<order.length;i++){if(abortSignal?.aborted)throw Error('Task stopped by user.');try{const result=await callOneModel(messages,toolsArg,order[i],cfg,tier,abortSignal,onDelta);if(i)send('agent:event',{text:`Switched to fallback model ${order[i].replace(/^openai:/,'OpenAI · ')}.`});return result;}catch(error:any){lastError=error;if(abortSignal?.aborted)throw Error('Task stopped by user.');if(error.retryable===undefined)error.retryable=error.name==='AbortError'||error.name==='TimeoutError'||error.name==='TypeError'||String(error.message||'').includes('temporarily unavailable');if(error.retryable!==true||i===order.length-1)throw error;}}throw lastError||Error('No available model is configured.');}
+async function callOneModel(messages:Message[],toolsArg:boolean|any[],model:string,cfg:any,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
+  const activeTools=Array.isArray(toolsArg)?toolsArg:(toolsArg?definitions:[]);
+  const prefixMatch = model.match(/^(gemini|groq|openai|freellm|openrouter|custom):(.+)$/);
+  const explicitPrefix = prefixMatch?.[1] as PersonalProviderId | undefined;
+  const isPersonalMode = cfg.mode === 'personal' || cfg.mode === 'local';
+
+  if (explicitPrefix && (explicitPrefix !== 'gemini' || !!(await externalKey('gemini')))) {
+    const desc = PERSONAL_PROVIDERS[explicitPrefix];
+    const key = await externalKey(desc.keySlot);
+    const customUrl = cfg.baseUrlsByProvider?.[explicitPrefix]
+      || (explicitPrefix === 'freellm' ? cfg.localBaseUrl
+        : explicitPrefix === 'openai' ? cfg.externalBaseUrl
+        : explicitPrefix === 'gemini' ? cfg.geminiBaseUrl
+        : explicitPrefix === 'openrouter' ? cfg.openrouterBaseUrl
+        : undefined);
+    return callPersonalProviderChat({
+      id: explicitPrefix,
+      key,
+      customUrl,
+      model,
+      messages,
+      tools: activeTools,
+      abortSignal,
+      onDelta,
+    });
+  }
+
+  if (isPersonalMode) {
+    const pid: PersonalProviderId = cfg.mode === 'local' ? 'freellm' : (cfg.personalProvider || 'freellm');
+    if (pid === 'freellm') {
+      return localChat(cfg, messages, activeTools, model, externalKey, abortSignal, onDelta);
+    }
+    const desc = PERSONAL_PROVIDERS[pid];
+    const key = await externalKey(desc.keySlot);
+    const customUrl = cfg.baseUrlsByProvider?.[pid]
+      || (pid === 'openai' ? cfg.externalBaseUrl
+        : pid === 'gemini' ? cfg.geminiBaseUrl
+        : pid === 'openrouter' ? cfg.openrouterBaseUrl
+        : undefined);
+    return callPersonalProviderChat({
+      id: pid,
+      key,
+      customUrl,
+      model,
+      messages,
+      tools: activeTools,
+      abortSignal,
+      onDelta,
+    });
+  }
+
+  const sharedPrefix = model.split(':')[0];
+  const provider = ['gemini', 'nvidia', 'groq'].includes(sharedPrefix) ? sharedPrefix : cfg.selectedProvider || 'auto';
+  return requestSharedChat(cfg, messages, activeTools, model, provider, externalKey, clientSessionId, tier, abortSignal, onDelta);
+}
+async function callFreeLLM(messages:Message[],toolsArg:boolean|any[]=true,model?:string,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
+  const cfg=await providerConfig();
+  const primary=model||cfg.model||'auto';
+  const orKey=await externalKey('openrouter');
+  const orModel=String(cfg.openrouterModel||'').trim()||'openrouter:anthropic/claude-opus-4-5';
+  const rawOrder=[
+    primary,
+    ...(Array.isArray(cfg.fallbackModels)?cfg.fallbackModels:[]),
+    ...(orKey&&cfg.openrouterFallbackEnabled!==false?[orModel]:[]),
+  ].filter((item:string)=>typeof item==='string'&&item);
+  const maxSteps=Math.max(1,Math.min(6,Number(cfg.maxFallbackAttempts??2)+1));
+  const candidates=rawOrder.slice(0,maxSteps).map(id=>({
+    id,
+    label:id.startsWith('openrouter:')?`OpenRouter (${id.slice('openrouter:'.length)})`:id.startsWith('openai:')?`External (${id.slice('openai:'.length)})`:id,
+  }));
+  return executeWithProviderFallback({
+    candidates,
+    abortSignal,
+    onFallback:(from,to,reason)=>{
+      send('agent:event',{text:`Fallback: ${from.label} failed (${reason}). Switched to ${to.label}.`});
+    },
+    runCandidate:candidate=>callOneModel(messages,toolsArg,candidate.id,cfg,tier,abortSignal,onDelta),
+  });
+}
 async function providerModels(){return listAIModels(await providerConfig(),externalKey,clientSessionId);}
 async function providerTest(){return testAIConnection(await providerConfig(),externalKey,clientSessionId);}
 async function sharedStatus(){const cfg=await providerConfig();const result=await getSharedStatus(cfg,externalKey);if(!result.signedIn&&await externalKey('spark-session'))await removeExternalKey('spark-session');return {...result,secureStorage:secureCredentialStoreAvailable()};}
@@ -204,6 +358,29 @@ const taskManager = new TaskManager(
   taskToolExecutor,
 );
 
+const directorService = new DirectorService(
+  directorStore,
+  changeManager,
+  workspaceManager,
+  approvalManager,
+  async ({ provider, model, tier, messages, tools, abortSignal }) => {
+    const baseCfg = await providerConfig();
+    const effectiveCfg =
+      provider === 'local' ? { ...baseCfg, mode: 'local' } :
+      provider === 'shared' ? { ...baseCfg, mode: 'shared' } :
+      baseCfg;
+    let resolvedModel = model || effectiveCfg.model || 'auto';
+    if (provider === 'external' && !resolvedModel.startsWith('openai:')) {
+      resolvedModel = `openai:${resolvedModel}`;
+    }
+    return callOneModel(messages, tools, resolvedModel, effectiveCfg, tier, abortSignal);
+  },
+);
+
+directorService.subscribe(event => {
+  send('director:event', event);
+});
+
 eventBus.subscribe(event => {
   send('task:event', event);
   if (event.type === 'agent.stage_started') send('agent:event', { text: `${event.payload.stage}…` });
@@ -238,4 +415,4 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
   };
 }
 
-app.whenReady().then(async()=>{await fs.unlink(path.join(dbDir(),'credentials.enc')).catch(()=>{});await taskManager.recoverOnStartup().catch(()=>{});createWindow();app.on('activate',()=>{if(BrowserWindow.getAllWindows().length===0)createWindow();});});app.on('before-quit',()=>{for(const task of tasks.values())task.child?.kill();});app.on('window-all-closed',()=>{if(process.platform!=='darwin')app.quit();});
+app.whenReady().then(async()=>{await fs.unlink(path.join(dbDir(),'credentials.enc')).catch(()=>{});await taskManager.recoverOnStartup().catch(()=>{});await directorService.recoverOnStartup().catch(()=>{});createWindow();app.on('activate',()=>{if(BrowserWindow.getAllWindows().length===0)createWindow();});});app.on('before-quit',()=>{for(const task of tasks.values())task.child?.kill();});app.on('window-all-closed',()=>{if(process.platform!=='darwin')app.quit();});
