@@ -930,10 +930,31 @@ export class DirectorService {
         const child = spawn(cmd, { cwd: root, shell: true, windowsHide: true });
         let stdout = '';
         let stderr = '';
+        let settled = false;
+        const finish = (result: Record<string, unknown>) => {
+          if (settled) return;
+          settled = true;
+          abortSignal.removeEventListener('abort', onAbort);
+          resolve(JSON.stringify(result));
+        };
+        const onAbort = () => {
+          if (child.pid && process.platform === 'win32') {
+            const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], {
+              windowsHide: true,
+              stdio: 'ignore',
+            });
+            killer.on('error', () => child.kill());
+          } else {
+            child.kill('SIGTERM');
+          }
+          finish({ command: cmd, exitCode: 130, stdout, stderr: stderr || 'Command aborted.', aborted: true });
+        };
         child.stdout.on('data', d => { stdout = (stdout + d.toString()).slice(-16000); });
         child.stderr.on('data', d => { stderr = (stderr + d.toString()).slice(-16000); });
-        child.on('close', code => resolve(JSON.stringify({ command: cmd, exitCode: code ?? 1, stdout, stderr })));
-        child.on('error', err => resolve(JSON.stringify({ command: cmd, exitCode: 1, stdout, stderr: String(err) })));
+        child.on('close', code => finish({ command: cmd, exitCode: code ?? 1, stdout, stderr }));
+        child.on('error', err => finish({ command: cmd, exitCode: 1, stdout, stderr: String(err) }));
+        if (abortSignal.aborted) onAbort();
+        else abortSignal.addEventListener('abort', onAbort, { once: true });
       });
     }
 
