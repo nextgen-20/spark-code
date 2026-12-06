@@ -10,7 +10,8 @@
     "build": "tsc -b && vite build && tsc -p tsconfig.electron.json",
     "start": "electron .",
     "dist:win": "npm run build && electron-builder --win nsis",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && electron-builder",
+    "test": "npm run build && node --test scripts/core-simplification.test.mjs scripts/director-mode.test.mjs scripts/provider-routing.test.mjs"
   },
   "dependencies": {
     "@codemirror/lang-css": "^6.3.1",
