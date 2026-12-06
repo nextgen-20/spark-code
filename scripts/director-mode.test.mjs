@@ -17,6 +17,35 @@ async function makeTempEnv() {
   return { root, data };
 }
 
+test('Director worker command is terminated when its AbortSignal fires', async () => {
+  const { root, data } = await makeTempEnv();
+  const service = new DirectorService(
+    new DirectorStore(data),
+    new ChangeManager(path.join(data, 'checkpoints')),
+    new WorkspaceManager(path.join(data, 'memory')),
+    new ApprovalManager(),
+    async () => ({ choices: [{ message: { role: 'assistant', content: 'unused' } }] }),
+  );
+  const controller = new AbortController();
+  const startedAt = Date.now();
+  const pending = service.runSandboxedWorkerTool(
+    { id: 'cancel-run', workspaceRoot: root },
+    { assignedWorkerId: 'backend' },
+    'run_command',
+    { command: 'node -e "setTimeout(() => {}, 30000)"' },
+    controller.signal,
+    true,
+  );
+  setTimeout(() => controller.abort(), 100);
+  const result = JSON.parse(await Promise.race([
+    pending,
+    new Promise((_, reject) => setTimeout(() => reject(new Error('Command did not stop after cancellation.')), 3000)),
+  ]));
+  assert.equal(result.aborted, true);
+  assert.equal(result.exitCode, 130);
+  assert.ok(Date.now() - startedAt < 3000);
+});
+
 test('DirectorService runs independent tasks in parallel, dependent tasks sequentially, requires integration approval, verifies, and supports undo', async () => {
   const { root, data } = await makeTempEnv();
   const store = new DirectorStore(data);
