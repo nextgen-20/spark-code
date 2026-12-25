@@ -9,13 +9,14 @@ type Props = {
   model: string;
   mode: string;
   connection: 'checking' | 'connected' | 'disconnected';
+  hasModels: boolean;
   activeFile: string;
   hasWorkspace: boolean;
   onOpenGit: () => void;
   onOpenSettings: () => void;
 };
 
-export default function StatusBar({ branch, changeCount, busy, model, mode, connection, activeFile, hasWorkspace, onOpenGit, onOpenSettings }: Props) {
+export default function StatusBar({ branch, changeCount, busy, model, mode, connection, hasModels, activeFile, hasWorkspace, onOpenGit, onOpenSettings }: Props) {
   const provider = providerOf(model);
   const conn = mode === 'shared' ? connection : 'connected';
   return (
@@ -31,7 +32,7 @@ export default function StatusBar({ branch, changeCount, busy, model, mode, conn
       <div className="sb-group">
         {activeFile && <span className="sb-item static">{activeFile}</span>}
         <button type="button" className="sb-item" onClick={onOpenSettings} title="Provider settings">
-          <span className={`dot ${conn === 'connected' ? 'ok' : conn === 'disconnected' ? 'bad' : 'wait'}`} />
+          <span className={`dot ${conn === 'disconnected' ? 'bad' : conn === 'checking' || !hasModels ? 'wait' : 'ok'}`} />
           {provider.id === 'auto' ? 'Auto' : `${provider.label} · ${modelName(model)}`}
           {conn === 'disconnected' && <AlertCircle size={12} />}
         </button>

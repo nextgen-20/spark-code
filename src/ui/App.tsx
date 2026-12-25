@@ -1095,6 +1095,7 @@ export default function App() {
                       ref={composerRef}
                       providerMode={provider.mode}
                       connection={providerConnection}
+                      hasModels={selectableModels.some(x => x !== 'auto' && x !== 'auto:fast')}
                       activeFile={filePath}
                       attachActiveFile={attachActiveFile}
                       setAttachActiveFile={setAttachActiveFile}
@@ -1136,6 +1137,7 @@ export default function App() {
         model={activeModel}
         mode={provider.mode}
         connection={providerConnection}
+        hasModels={selectableModels.some(m => m !== 'auto' && m !== 'auto:fast')}
         activeFile={page === 'chat' && editorTab === 'code' ? filePath : ''}
         hasWorkspace={hasProject}
         onOpenGit={() => showSide('git')}

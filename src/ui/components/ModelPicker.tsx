@@ -8,10 +8,11 @@ type Props = {
   onChange: (model: string) => void;
   connection: 'checking' | 'connected' | 'disconnected';
   mode: string;
+  hasModels: boolean;
   direction?: 'up' | 'down';
 };
 
-export default function ModelPicker({ value, models, onChange, connection, mode, direction = 'up' }: Props) {
+export default function ModelPicker({ value, models, onChange, connection, mode, hasModels, direction = 'up' }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -30,12 +31,15 @@ export default function ModelPicker({ value, models, onChange, connection, mode,
   return (
     <div className="model-picker" ref={ref}>
       <button type="button" className="model-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(o => !o)} title={`${provider.label} · ${modelName(value)}`}>
-        <span className={`dot ${mode === 'shared' ? (connection === 'connected' ? 'ok' : connection === 'disconnected' ? 'bad' : 'wait') : 'ok'}`} />
+        <span className={`dot ${connection === 'disconnected' ? 'bad' : connection === 'checking' || !hasModels ? 'wait' : 'ok'}`} />
         <span className="model-trigger-name">{modelName(value)}</span>
         <ChevronDown size={12} />
       </button>
       {open && (
         <div className={`model-menu ${direction}`} role="listbox" aria-label="Provider and model">
+          {!hasModels && (
+            <div className="model-note">{connection === 'disconnected' ? 'The AI service is unreachable, so no models can be listed.' : connection === 'checking' ? 'Checking the AI service…' : 'The service reports no available models. Check provider keys in Settings, or the server configuration.'}</div>
+          )}
           {groups.map(g => (
             <div className="model-group" key={g.id}>
               {g.id !== 'auto' && <div className="model-group-label">{g.label}</div>}

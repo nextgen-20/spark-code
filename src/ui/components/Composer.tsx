@@ -19,6 +19,7 @@ type Props = {
   onDetachWorkspace: () => void;
   providerMode: string;
   connection: 'checking' | 'connected' | 'disconnected';
+  hasModels: boolean;
   activeFile: string;
   attachActiveFile: boolean;
   setAttachActiveFile: (v: boolean) => void;
@@ -27,7 +28,7 @@ type Props = {
 const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   project, prompt, setPrompt, isBusy, selectedModel, selectableModels,
   onSelectModel, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
-  providerMode, connection, activeFile, attachActiveFile, setAttachActiveFile,
+  providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile,
 }, ref) {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -85,7 +86,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </div>
               )}
             </div>
-            <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} />
+            <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} hasModels={hasModels} />
           </div>
           <div className="composer-right">
             <span className="composer-keys"><kbd>Enter</kbd> send</span>
