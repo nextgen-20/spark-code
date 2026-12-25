@@ -26,11 +26,12 @@ import { markdown } from '@codemirror/lang-markdown';
 import { css } from '@codemirror/lang-css';
 import { xml } from '@codemirror/lang-xml';
 import { oneDark } from '@codemirror/theme-one-dark';
+import sparkMark from '../../../assets/brand/spark-mark-64.png';
 import DiffViewer from './DiffViewer';
 import DirectorPanel from './DirectorPanel';
 import type { DirectorConfig, DirectorEvent, DirectorRunRecord, FileChangeRecord, VerificationResult } from '../../../electron/core/contracts';
 
-export type WorkTab = 'diff' | 'code' | 'terminal' | 'preview' | 'verification' | 'director';
+export type WorkTab = 'diff' | 'code' | 'preview' | 'verification' | 'director';
 
 const extFor = (f: string) => {
   const e = f.split('.').pop()?.toLowerCase();
@@ -52,10 +53,8 @@ const extFor = (f: string) => {
 type Props = {
   tab: WorkTab;
   onTabChange: (t: WorkTab) => void;
-  onClose: () => void;
+  theme: 'dark' | 'light';
   project?: { id: string; name: string; path: string };
-  tree: any[];
-  setTree: (next: any[]) => void;
   openFiles: { path: string; content: string; dirty: boolean }[];
   setOpenFiles: React.Dispatch<React.SetStateAction<{ path: string; content: string; dirty: boolean }[]>>;
   filePath: string;
@@ -69,11 +68,6 @@ type Props = {
   onUndoFile: (rec: FileChangeRecord) => Promise<void>;
   onApplyFile: (rec: FileChangeRecord) => Promise<void>;
   onUndoTask?: () => Promise<void>;
-  tasks: any[];
-  setTasks: (next: any[]) => void;
-  command: string;
-  setCommand: (c: string) => void;
-  onRunTerminal: () => void;
   previewUrl: string;
   setPreviewUrl: (u: string) => void;
   previewRunning: boolean;
@@ -97,40 +91,43 @@ type Props = {
 };
 
 export default function WorkPanel({
-  tab, onTabChange, onClose, project, tree, setTree, openFiles, setOpenFiles,
+  tab, onTabChange, theme, project, openFiles, setOpenFiles,
   filePath, setFilePath, onOpenFile, onSaveFile, diffs, gitStatus, gitDiff,
-  onRefreshGit, onUndoFile, onApplyFile, onUndoTask, tasks, setTasks, command,
-  setCommand, onRunTerminal, previewUrl, setPreviewUrl, previewRunning, verification, onError,
+  onRefreshGit, onUndoFile, onApplyFile, onUndoTask, previewUrl, setPreviewUrl, previewRunning, verification, onError,
   directorPanelProps,
 }: Props) {
   const activeFile = openFiles.find(f => f.path === filePath);
+  const closeFile = (path: string) => {
+    const f = openFiles.find(x => x.path === path);
+    if (f?.dirty && !window.confirm(`${path.split('/').pop()} has unsaved changes. Close without saving?`)) return;
+    const remaining = openFiles.filter(x => x.path !== path);
+    setOpenFiles(remaining);
+    if (path === filePath) setFilePath(remaining[remaining.length - 1]?.path || '');
+  };
 
   return (
-    <section className="work-panel" aria-label="Workspace panel">
-      <header className="work-panel-head">
-        <div className="work-panel-tabs">
-          <button type="button" className={tab === 'diff' ? 'active' : ''} onClick={() => onTabChange('diff')}>
-            <GitBranch size={13} /> Changes {diffs.length > 0 && <i>{diffs.length}</i>}
-          </button>
-          <button type="button" className={tab === 'code' ? 'active' : ''} onClick={() => onTabChange('code')}>
-            <Code2 size={13} /> Files
-          </button>
-          <button type="button" className={tab === 'terminal' ? 'active' : ''} onClick={() => onTabChange('terminal')}>
-            <Terminal size={13} /> Terminal
-          </button>
-          <button type="button" className={tab === 'preview' ? 'active' : ''} onClick={() => onTabChange('preview')}>
-            <ExternalLink size={13} /> Preview
-          </button>
-          <button type="button" className={tab === 'verification' ? 'active' : ''} onClick={() => onTabChange('verification')}>
-            <ShieldCheck size={13} /> Verification
-          </button>
-          <button type="button" className={tab === 'director' ? 'active' : ''} onClick={() => onTabChange('director')}>
-            <Users size={13} /> Director
-          </button>
+    <section className="work-panel" aria-label="Editor area">
+      <header className="editor-strip" role="tablist">
+        <div className="file-tabs">
+          {openFiles.map(f => {
+            const active = tab === 'code' && f.path === filePath;
+            return (
+              <div key={f.path} role="tab" aria-selected={active} className={`ftab ${active ? 'active' : ''}`} title={f.path}>
+                <button type="button" className="ftab-main" onClick={() => { setFilePath(f.path); onTabChange('code'); }}>
+                  <FileCode2 size={13} /><span>{f.path.split('/').pop()}</span>{f.dirty && <i aria-label="Unsaved changes" />}
+                </button>
+                <button type="button" className="ftab-close" aria-label={`Close ${f.path.split('/').pop()}`} onClick={() => closeFile(f.path)}><X size={12} /></button>
+              </div>
+            );
+          })}
         </div>
-        <button type="button" className="icon-btn" title="Close work panel" onClick={onClose}>
-          <X size={15} />
-        </button>
+        <div className="view-tabs">
+          <button type="button" role="tab" aria-selected={tab === 'code'} className={tab === 'code' ? 'active' : ''} onClick={() => onTabChange('code')}><Code2 size={13} /> Editor</button>
+          <button type="button" role="tab" aria-selected={tab === 'diff'} className={tab === 'diff' ? 'active' : ''} onClick={() => onTabChange('diff')}><GitBranch size={13} /> Changes{diffs.length > 0 && <b>{diffs.length}</b>}</button>
+          <button type="button" role="tab" aria-selected={tab === 'preview'} className={tab === 'preview' ? 'active' : ''} onClick={() => onTabChange('preview')}><ExternalLink size={13} /> Preview</button>
+          <button type="button" role="tab" aria-selected={tab === 'verification'} className={tab === 'verification' ? 'active' : ''} onClick={() => onTabChange('verification')}><ShieldCheck size={13} /> Verify</button>
+          <button type="button" role="tab" aria-selected={tab === 'director'} className={tab === 'director' ? 'active' : ''} onClick={() => onTabChange('director')}><Users size={13} /> Director</button>
+        </div>
       </header>
 
       <div className="work-panel-body">
@@ -153,68 +150,41 @@ export default function WorkPanel({
         )}
 
         {tab === 'code' && (
-          <div className="editor-layout">
-            <div className="file-tree">
-              <div className="tree-heading">
-                <span>EXPLORER</span>
-                <button type="button" onClick={() => project && window.spark.listFiles(project.path, '.').then(setTree)}><RefreshCw size={13} /></button>
-              </div>
-              <div className="tree-root"><Folder size={14} />{project?.name || 'No workspace'}</div>
-              {tree.map((f: any) => (
-                <button
-                  type="button"
-                  key={f.path}
-                  className={`tree-file ${f.path === filePath ? 'selected' : ''}`}
-                  style={{ paddingLeft: f.directory ? 13 : 27 }}
-                  onClick={() => (f.directory ? window.spark.listFiles(project?.path || '', f.path).then((children: any[]) => setTree([...tree, ...children])) : onOpenFile(f.path))}
-                >
-                  {f.directory ? <Folder size={13} /> : <File size={13} />}<span>{f.name}</span>
-                </button>
-              ))}
-            </div>
-            <div className="editor-main">
-              <div className="editor-tabs">
-                {openFiles.map(f => (
-                  <button type="button" key={f.path} className={f.path === filePath ? 'active' : ''} onClick={() => setFilePath(f.path)}>
-                    <FileCode2 size={13} />{f.path.split('/').pop()}{f.dirty && <i />}
-                    <button type="button" className="tab-close" onClick={e => { e.stopPropagation(); setOpenFiles(openFiles.filter(x => x.path !== f.path)); if (f.path === filePath) setFilePath(''); }}>×</button>
-                  </button>
-                ))}
-                {activeFile?.dirty && <button type="button" className="save-file" onClick={onSaveFile}>Save</button>}
-              </div>
-              {activeFile ? (
+          <div className="editor-main">
+            {activeFile ? (
+              <>
+                <div className="crumb-bar">
+                  <div className="crumbs-path">{activeFile.path.split('/').map((seg, i, arr) => <React.Fragment key={i}>{i > 0 && <span className="sep">/</span>}<span className={i === arr.length - 1 ? 'leaf' : ''}>{seg}</span></React.Fragment>)}</div>
+                  {activeFile.dirty ? <button type="button" className="secondary-btn sm" onClick={onSaveFile}>Save <kbd>Ctrl S</kbd></button> : <span className="saved-note"><Check size={12} /> Saved</span>}
+                </div>
                 <CodeMirror
+                  key={activeFile.path}
+                  className="cm-host"
                   value={activeFile.content}
                   height="100%"
-                  theme={oneDark}
+                  theme={theme === 'dark' ? oneDark : 'light'}
                   extensions={[extFor(activeFile.path)]}
                   onChange={v => setOpenFiles(old => old.map(x => (x.path === filePath ? { ...x, content: v, dirty: true } : x)))}
                   basicSetup={{ lineNumbers: true, foldGutter: true, highlightActiveLine: true, autocompletion: true }}
                 />
-              ) : (
-                <div className="empty-panel"><FileCode2 size={27} /><p>Choose a file to open it here</p><small>Source files are read only from the selected workspace</small></div>
-              )}
-            </div>
-          </div>
-        )}
-
-        {tab === 'terminal' && (
-          <div className="terminal-layout">
-            <div className="terminal-toolbar"><span><span className="terminal-dot" /> TERMINAL</span><button type="button" onClick={() => setTasks([])} title="Clear task list"><Trash2 size={13} /></button></div>
-            <div className="task-list">
-              {tasks.length ? tasks.map(t => (
-                <div className="task-card" key={t.id}>
-                  <div className="task-head">
-                    <span className={`task-state ${t.status}`}>{t.status === 'running' ? <LoaderCircle className="spin" size={13} /> : t.status === 'completed' ? <Check size={13} /> : <Activity size={13} />} {t.status}</span>
-                    <code>{t.command}</code>
-                    <span className="task-exit">{t.exitCode === null ? '' : `exit ${t.exitCode}`}</span>
-                    {t.status === 'running' && <button type="button" onClick={() => window.spark.stopTask(t.id)} title="Stop"><Square size={13} /></button>}
-                  </div>
-                  <pre>{t.stdout}{t.stderr && <span className="stderr">{t.stderr}</span>}{!t.stdout && !t.stderr && <span className="terminal-muted">Waiting for output…</span>}</pre>
-                </div>
-              )) : <div className="empty-panel"><Terminal size={25} /><p>No commands running</p><small>Commands from agent tasks show up here.</small></div>}
-            </div>
-            <div className="terminal-input"><span className="prompt-symbol">›</span><input value={command} onChange={e => setCommand(e.target.value)} onKeyDown={e => e.key === 'Enter' && onRunTerminal()} placeholder={project ? `Run a command in ${project.name}` : 'Attach a workspace first'} /><button type="button" onClick={onRunTerminal} disabled={!command.trim() || !project}><ArrowUp size={15} /></button></div>
+              </>
+            ) : (
+              <div className="editor-empty">
+                <img src={sparkMark} alt="" />
+                <h2>{project ? project.name : 'Spark Code'}</h2>
+                {project ? (
+                  <>
+                    <p>Open a file from the Explorer, or ask Spark to make changes in the AI panel.</p>
+                    <ul className="key-hints">
+                      <li><span>Command palette</span><kbd>Ctrl K</kbd></li>
+                      <li><span>Focus AI panel</span><kbd>Ctrl L</kbd></li>
+                      <li><span>Toggle terminal</span><kbd>Ctrl `</kbd></li>
+                      <li><span>Search files</span><kbd>Ctrl Shift F</kbd></li>
+                    </ul>
+                  </>
+                ) : <p>Open a folder to start working with files, or just chat in the AI panel.</p>}
+              </div>
+            )}
           </div>
         )}
 

@@ -1,6 +1,5 @@
 import React, { useState } from 'react';
-import { Folder, FolderOpen, PanelLeft, Pencil, Plus, Search, Trash2, X } from 'lucide-react';
-import sparkMark from '../../../assets/brand/spark-mark-64.png';
+import { Folder, FolderOpen, Pencil, Plus, Trash2 } from 'lucide-react';
 
 export type SidebarChat = {
   id: string;
@@ -40,16 +39,6 @@ type Props = {
   runningChats: Record<string, boolean>;
   project?: SidebarProject;
   github: { connected: boolean; login: string };
-  searchOpen: boolean;
-  setSearchOpen: (open: boolean) => void;
-  search: string;
-  setSearch: (val: string) => void;
-  searchHits: string[];
-  onSearchSubmit: () => void;
-  onSelectSearchHit: (path: string) => void;
-  onCollapse: () => void;
-  onGoHome: () => void;
-  onNewChat: () => void;
   onSelectChat: (id: string) => void;
   onRenameChat: (id: string, title: string) => void;
   onDeleteChat: (id: string) => void;
@@ -60,8 +49,7 @@ type Props = {
 
 export default function Sidebar({
   projects, chats, activeProject, activeChat, chatScope, setChatScope, runningChats,
-  project, github, searchOpen, setSearchOpen, search, setSearch, searchHits,
-  onSearchSubmit, onSelectSearchHit, onCollapse, onGoHome, onNewChat,
+  github,
   onSelectChat, onRenameChat, onDeleteChat, onSwitchProject, onNewProject, onOpenFolder,
 }: Props) {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -77,42 +65,7 @@ export default function Sidebar({
   };
 
   return (
-    <aside className="sidebar">
-      <div className="side-head">
-        <button type="button" className="brand-name" onClick={onGoHome}>
-          <img className="logo-mini" src={sparkMark} alt="Spark Code" />
-          <span>Spark Code</span>
-        </button>
-        <div className="side-head-actions">
-          <button type="button" className="icon-btn" title="Search workspace files" onClick={() => setSearchOpen(!searchOpen)}><Search size={15} /></button>
-          <button type="button" className="icon-btn" title="Collapse sidebar" onClick={onCollapse}><PanelLeft size={15} /></button>
-        </div>
-      </div>
-
-      <button type="button" className="new-chat" onClick={onNewChat}>
-        <Plus size={16} /> New chat <span className="shortcut">⌘ K</span>
-      </button>
-
-      {searchOpen && (
-        <div className="searchbox">
-          <Search size={14} />
-          <input
-            value={search}
-            placeholder={project ? `Search ${project.name}` : 'Attach a workspace to search files'}
-            onChange={e => setSearch(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') onSearchSubmit(); }}
-          />
-          <button type="button" onClick={() => setSearchOpen(false)}><X size={13} /></button>
-          {searchHits.length > 0 && (
-            <div className="search-results">
-              {searchHits.slice(0, 12).map((h, i) => (
-                <button type="button" key={i} onClick={() => { onSelectSearchHit(h.split(':')[0]); setSearchOpen(false); }}>{h}</button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
+    <div className="chats-view">
       <div className="side-section">
         <div className="section-label">
           <span>Recents</span>
@@ -184,13 +137,7 @@ export default function Sidebar({
         <button type="button" className="add-project" onClick={onOpenFolder}><FolderOpen size={14} /> Open folder</button>
       </div>
 
-      <div className="sidebar-bottom">
-        <div className="sidebar-status">
-          <span className={`status-dot ${project ? 'ws' : 'chat'}`} />
-          <span>{project ? project.name : 'Chat mode · no workspace'}</span>
-          {github.connected && <span className="gh-tag">GH · {github.login || 'connected'}</span>}
-        </div>
-      </div>
-    </aside>
+      {github.connected && <div className="side-foot">GitHub · {github.login || 'connected'}</div>}
+    </div>
   );
 }
