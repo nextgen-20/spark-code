@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Lock } from 'lucide-react';
-import { SPARQ, groupModels, modelName, providerOf } from '../providers';
+import { MODE_LABEL, SPARQ, groupModels, modeOf, modelName, providerOf } from '../providers';
 
 type Props = {
   value: string;
@@ -30,13 +30,14 @@ export default function ModelPicker({ value, models, onChange, connection, mode,
 
   return (
     <div className="model-picker" ref={ref}>
-      <button type="button" className="model-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(o => !o)} title={`${provider.label} · ${modelName(value)}`}>
+      <button type="button" className="model-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(o => !o)} title={`${MODE_LABEL[modeOf(mode)]} · ${provider.label} · ${modelName(value)}`}>
         <span className={`dot ${connection === 'disconnected' ? 'bad' : connection === 'checking' || !hasModels ? 'wait' : 'ok'}`} />
         <span className="model-trigger-name">{modelName(value)}</span>
         <ChevronDown size={12} />
       </button>
       {open && (
         <div className={`model-menu ${direction}`} role="listbox" aria-label="Provider and model">
+          <div className="model-mode">Mode: <strong>{MODE_LABEL[modeOf(mode)]}</strong></div>
           {!hasModels && (
             <div className="model-note">{connection === 'disconnected' ? 'The AI service is unreachable, so no models can be listed.' : connection === 'checking' ? 'Checking the AI service…' : 'The service reports no available models. Check provider keys in Settings, or the server configuration.'}</div>
           )}

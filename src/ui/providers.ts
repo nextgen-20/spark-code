@@ -40,3 +40,17 @@ export function groupModels(models: string[]): ProviderGroup[] {
 // When SPARQ ships, add its provider prefix to PREFIXES, return its models from the
 // main process like any other provider, and flip `available` to true.
 export const SPARQ = { id: 'sparq', label: 'SPARQ (local)', available: false } as const;
+
+export type ConnectionMode = 'local' | 'shared' | 'personal';
+export const modeOf = (mode: unknown): ConnectionMode => (mode === 'local' ? 'local' : mode === 'personal' ? 'personal' : 'shared');
+export const MODE_LABEL: Record<ConnectionMode, string> = { local: 'Local (FreeLLM)', shared: 'Shared AI', personal: 'Own key' };
+
+/** Mirror of the main-process routing rule: can this model id be used in this mode? */
+export function modelFitsMode(mode: ConnectionMode, id: string): boolean {
+  if (!id || id === 'auto') return true;
+  if (mode === 'local') return true;
+  const prefix = id.includes(':') ? id.split(':')[0].toLowerCase() : '';
+  if (!prefix) return true;
+  if (mode === 'shared') return ['gemini', 'nvidia', 'groq'].includes(prefix);
+  return ['gemini', 'groq', 'openai', 'openrouter', 'custom'].includes(prefix);
+}

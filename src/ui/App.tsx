@@ -34,6 +34,7 @@ import SidePanel, { parseGitStatus } from './components/SidePanel';
 import TitleBar from './components/TitleBar';
 import StatusBar from './components/StatusBar';
 import TerminalPanel from './components/TerminalPanel';
+import { modeOf, modelFitsMode } from './providers';
 import { useResizable } from './hooks/useResizable';
 import TaskCard from './components/TaskCard';
 import WorkPanel, { type WorkTab } from './components/WorkPanel';
@@ -255,13 +256,19 @@ export default function App() {
   useEffect(() => {
     if (!dataLoaded) return;
     let alive = true;
+    // Model lists never carry over from another mode.
+    setProviderModels([]);
+    setProviderMetadata({});
     setProviderConnection('checking');
-    saveTimerRef.current.finally(() => {
+    setProviderResult('');
+    const timer = window.setTimeout(() => saveTimerRef.current.finally(() => {
       if (!alive) return;
-      const isPersonal = provider.mode === 'personal' || provider.mode === 'local';
-      const pid = (provider as any).personalProvider || (provider.mode === 'local' ? 'freellm' : 'gemini');
-      const url = (provider as any).baseUrlsByProvider?.[pid] ?? (pid === 'freellm' ? provider.localBaseUrl : undefined);
-      const promise = isPersonal && window.spark.testPersonalProvider
+      // Own-key mode tests the chosen personal provider; Local and Shared go
+      // through the connection manager in the main process (real /v1/models).
+      const own = provider.mode === 'personal';
+      const pid = (provider as any).personalProvider || 'gemini';
+      const url = (provider as any).baseUrlsByProvider?.[pid];
+      const promise = own && window.spark.testPersonalProvider
         ? window.spark.testPersonalProvider(pid, url)
         : window.spark.testProvider();
       promise.then((r: any) => {
@@ -276,9 +283,9 @@ export default function App() {
           setProviderResult(e.message || 'Could not connect to provider.');
         }
       });
-    });
-    return () => { alive = false; };
-  }, [dataLoaded, provider.mode, provider.baseUrl, (provider as any).personalProvider]);
+    }), 400);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [dataLoaded, provider.mode, provider.baseUrl, provider.localBaseUrl, (provider as any).personalProvider]);
 
   useEffect(() => {
     if (externalKeySaved) {
@@ -604,7 +611,7 @@ export default function App() {
   const chooseProviderModel = (value: string) => {
     const selectedProvider = provider.mode === 'local' ? 'local' : value.startsWith('openai:') ? 'openai' : value.includes(':') ? value.split(':')[0] : 'auto';
     if (chat) patchChat(chat.id, c => ({ ...c, model: value }));
-    setProvider(current => ({ ...current, model: value, selectedProvider, ...(current.mode === 'local' ? { localModel: value } : { remoteModel: value }) }));
+    setProvider(current => ({ ...current, model: value, selectedProvider, ...(current.mode === 'local' ? { localModel: value } : current.mode === 'personal' ? { personalModel: value } : { remoteModel: value }) }));
   };
 
   const saveExternalKey = async () => {
@@ -718,7 +725,25 @@ export default function App() {
     setPage('chat');
   };
 
-  const selectableModels = [...new Set([...(provider.mode === 'local' ? ['auto', 'auto:fast'] : ['auto']), ...providerModels, ...geminiModels, ...externalModels, ...openrouterModels])];
+  // Switching modes keeps every conversation; only a chat whose model belongs
+  // to another mode falls back to Auto so the next request is routed correctly.
+  const lastModeRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!dataLoaded) return;
+    const m = modeOf(provider.mode);
+    if (lastModeRef.current && lastModeRef.current !== m) {
+      setChats(list => list.map(c => (c.model && !modelFitsMode(m, c.model) ? { ...c, model: 'auto' } : c)));
+      setProvider(cur => (modelFitsMode(m, cur.model || 'auto') ? cur : { ...cur, model: 'auto' }));
+    }
+    lastModeRef.current = m;
+  }, [dataLoaded, provider.mode]);
+
+  // Each mode only ever shows its own models: Local = the local server's list,
+  // Shared = the hosted backend's list, Own key = the user's own providers.
+  const activeMode = modeOf(provider.mode);
+  const selectableModels = activeMode === 'personal'
+    ? [...new Set(['auto', ...providerModels, ...geminiModels, ...externalModels, ...openrouterModels])]
+    : [...new Set([...(activeMode === 'local' ? ['auto', 'auto:fast'] : ['auto']), ...providerModels])];
   const previewRunning = tasks.some(t => t.status === 'running' && t.previewUrl === previewUrl);
 
   const chatCoreTasks = chat
@@ -909,7 +934,7 @@ export default function App() {
               <div className="settings-layout">
                 <div className="settings-content">
                   <div className="settings-heading">
-                    <div><h2>Models &amp; API Keys</h2><p>Choose Personal API Key (Gemini, Groq, OpenAI, FreeLLM, OpenRouter, or Custom) or Shared AI.</p></div>
+                    <div><h2>Models &amp; API Keys</h2><p>Choose Local (FreeLLM on this computer), Shared AI (hosted by Spark Code) or your own provider key.</p></div>
                     <span className="secure-chip"><ShieldCheck size={13} /> OS safeStorage</span>
                   </div>
                   <ProviderSettings provider={provider} setProvider={setProvider} models={providerModels} setModels={setProviderModels} metadata={providerMetadata} setMetadata={setProviderMetadata} connection={providerConnection} setConnection={setProviderConnection} result={providerResult} setResult={setProviderResult} testing={testing} setTesting={setTesting} />

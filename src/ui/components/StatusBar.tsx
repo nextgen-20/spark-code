@@ -1,6 +1,6 @@
 import React from 'react';
 import { AlertCircle, GitBranch, LoaderCircle } from 'lucide-react';
-import { modelName, providerOf } from '../providers';
+import { MODE_LABEL, modeOf, modelName, providerOf } from '../providers';
 
 type Props = {
   branch: string;
@@ -18,7 +18,9 @@ type Props = {
 
 export default function StatusBar({ branch, changeCount, busy, model, mode, connection, hasModels, activeFile, hasWorkspace, onOpenGit, onOpenSettings }: Props) {
   const provider = providerOf(model);
-  const conn = mode === 'shared' ? connection : 'connected';
+  // Never claim a connection we have not verified, whatever the mode.
+  const conn = connection;
+  const modeLabel = MODE_LABEL[modeOf(mode)];
   return (
     <footer className="statusbar" role="status">
       <div className="sb-group">
@@ -31,8 +33,9 @@ export default function StatusBar({ branch, changeCount, busy, model, mode, conn
       </div>
       <div className="sb-group">
         {activeFile && <span className="sb-item static">{activeFile}</span>}
-        <button type="button" className="sb-item" onClick={onOpenSettings} title="Provider settings">
+        <button type="button" className="sb-item" onClick={onOpenSettings} title={`AI connection: ${modeLabel}. Open settings to switch.`}>
           <span className={`dot ${conn === 'disconnected' ? 'bad' : conn === 'checking' || !hasModels ? 'wait' : 'ok'}`} />
+          <strong className="sb-mode">{modeLabel}</strong>
           {provider.id === 'auto' ? 'Auto' : `${provider.label} · ${modelName(model)}`}
           {conn === 'disconnected' && <AlertCircle size={12} />}
         </button>

@@ -51,7 +51,7 @@ async function parseModels(response:Response, local:boolean, hasKey:boolean) {
       metadata: item.metadata,
       contextLength: item.capabilities?.contextLength || item.metadata?.context_window || item.metadata?.inputTokenLimit || null,
     }])),
-    providers: Array.isArray(result.providers) ? result.providers : [],
+    providers: result.providers && typeof result.providers === 'object' ? result.providers : {},
   };
 }
 
