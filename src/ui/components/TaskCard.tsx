@@ -76,7 +76,6 @@ export default function TaskCard({
     <article className="task-card-shell" aria-label={`Task ${task.id}`}>
       <div className="message user">
         <div className="message-body">
-          <div className="message-name">You</div>
           <MessageContent content={task.prompt} />
         </div>
       </div>
@@ -86,11 +85,13 @@ export default function TaskCard({
           <div className="message-name">
             <img className="assistant-mark" src={sparkMark} alt="" />
             <span>Spark</span>
-            <span className={`task-status-pill ${task.status}`}>
-              {isRunning ? <LoaderCircle size={11} className="spin" /> : task.status === 'completed' ? <Check size={11} /> : <AlertTriangle size={11} />}
-              {STATUS_LABEL[task.status] || task.status}
-            </span>
-            <span className="message-model">{task.selectedModel || 'auto'}</span>
+            {task.status !== 'completed' && (
+              <span className={`task-status-pill ${task.status}`}>
+                {isRunning ? <LoaderCircle size={11} className="spin" /> : <AlertTriangle size={11} />}
+                {STATUS_LABEL[task.status] || task.status}
+              </span>
+            )}
+            {task.selectedModel && task.selectedModel !== 'auto' && <span className="message-model">{task.selectedModel}</span>}
             {isRunning && (
               <button type="button" className="task-cancel-btn" onClick={() => onCancel(task.id)}>
                 <Square size={10} /> Stop

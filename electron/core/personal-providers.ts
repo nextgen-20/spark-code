@@ -215,7 +215,10 @@ export async function callPersonalProviderChat(opts: {
   if (!key && id !== 'freellm') {
     throw new ProviderRequestError(`Add a ${desc.label} API key in Settings.`, 'auth', true, 401);
   }
-  const base = resolveProviderBaseUrl(id, customUrl);
+  let base = resolveProviderBaseUrl(id, customUrl);
+  // Gemini's tool-calling (agent) path uses its OpenAI-compatible endpoint at <base>/openai.
+  // Calling <base>/chat/completions directly does not exist and returned a misleading 404.
+  if (id === 'gemini' && tools.length && !base.endsWith('/openai')) base = `${base}/openai`;
   const actualModel = model.startsWith(desc.modelPrefix) ? model.slice(desc.modelPrefix.length) : model;
   const signal = abortSignal ? AbortSignal.any([abortSignal, AbortSignal.timeout(125000)]) : AbortSignal.timeout(125000);
 

@@ -15,7 +15,8 @@ import { ApprovalManager } from './core/approval-manager';
 import { TaskManager, type ToolExecutor } from './core/task-manager';
 import { DirectorStore } from './core/director-store';
 import { DirectorService, defaultDirectorConfig } from './core/director-service';
-import { createProviderRegistry, dispatchChat, normalizeMode, sameRouteFallbacks } from './core/connection-manager';
+import { normalizeMode, sameRouteFallbacks } from './core/connection-manager';
+import { routeChat, testActiveConnection } from './core/chat-router';
 import { classifyNetworkError, classifyProviderError, executeWithProviderFallback, ProviderRequestError } from './core/provider-routing';
 import {
   callPersonalProviderChat,
@@ -198,19 +199,8 @@ async function cloneGitHubRepo(repo:string){if(typeof repo!=='string'||!/^[-\w.]
 function retryableProviderError(status:number){return status===408||status===409||status===429||status>=500;}
 async function callOneModel(messages:Message[],toolsArg:boolean|any[],model:string,cfg:any,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
   const activeTools=Array.isArray(toolsArg)?toolsArg:(toolsArg?definitions:[]);
-  // One route per request, decided only by the active mode (connection-manager).
-  // A model that belongs to another mode is an error, never silently rerouted.
-  const registry=createProviderRegistry({
-    local:(route,req)=>localChat(cfg,req.messages,req.tools,route.model,externalKey,req.abortSignal,req.onDelta),
-    shared:(route,req)=>requestSharedChat(cfg,req.messages,req.tools,route.model,route.provider,externalKey,clientSessionId,tier,req.abortSignal,req.onDelta),
-    personal:async(route,req)=>{
-      const desc=PERSONAL_PROVIDERS[route.provider];
-      const key=await externalKey(desc.keySlot);
-      const customUrl=cfg.baseUrlsByProvider?.[route.provider]||(route.provider==='openai'?cfg.externalBaseUrl:route.provider==='gemini'?cfg.geminiBaseUrl:route.provider==='openrouter'?cfg.openrouterBaseUrl:undefined);
-      return callPersonalProviderChat({id:route.provider,key,customUrl,model:route.model,messages:req.messages,tools:req.tools,abortSignal:req.abortSignal,onDelta:req.onDelta});
-    },
-  });
-  return dispatchChat(registry,cfg,{messages,tools:activeTools,model,tier,abortSignal,onDelta});
+  // All chat goes through routeChat (chat-router.ts): one route per request, chosen by the saved mode only.
+  return routeChat(cfg,{messages,tools:activeTools,model,tier,abortSignal,onDelta},{credential:externalKey,installationId:()=>clientSessionId()});
 }
 async function callFreeLLM(messages:Message[],toolsArg:boolean|any[]=true,model?:string,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
   const cfg=await providerConfig();
@@ -230,8 +220,8 @@ async function callFreeLLM(messages:Message[],toolsArg:boolean|any[]=true,model?
     runCandidate:candidate=>callOneModel(messages,toolsArg,candidate.id,cfg,tier,abortSignal,onDelta),
   });
 }
-async function providerModels(){return listAIModels(await providerConfig(),externalKey,clientSessionId);}
-async function providerTest(){return testAIConnection(await providerConfig(),externalKey,clientSessionId);}
+async function providerModels(){return (await providerTest()).models;}
+async function providerTest(){return testActiveConnection(await providerConfig(),{credential:externalKey,installationId:()=>clientSessionId()});}
 async function sharedStatus(){const cfg=await providerConfig();const result=await getSharedStatus(cfg,externalKey);if(!result.signedIn&&await externalKey('spark-session'))await removeExternalKey('spark-session');return {...result,secureStorage:secureCredentialStoreAvailable()};}
 async function sharedLogin(email:string,password:string){if(!secureCredentialStoreAvailable())throw Error('Secure OS credential storage is unavailable on this device.');const result=await loginShared(await providerConfig(),email,password);await saveExternalKey('spark-session',result.token);return {user:result.user,secureStorage:true};}
 async function sharedLogout(){const cfg=await providerConfig();await logoutShared(cfg,externalKey);await removeExternalKey('spark-session');return {signedIn:false};}

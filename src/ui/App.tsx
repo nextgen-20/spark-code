@@ -263,14 +263,8 @@ export default function App() {
     setProviderResult('');
     const timer = window.setTimeout(() => saveTimerRef.current.finally(() => {
       if (!alive) return;
-      // Own-key mode tests the chosen personal provider; Local and Shared go
-      // through the connection manager in the main process (real /v1/models).
-      const own = provider.mode === 'personal';
-      const pid = (provider as any).personalProvider || 'gemini';
-      const url = (provider as any).baseUrlsByProvider?.[pid];
-      const promise = own && window.spark.testPersonalProvider
-        ? window.spark.testPersonalProvider(pid, url)
-        : window.spark.testProvider();
+      // The main process tests the SAVED active mode, i.e. exactly what a chat request will use.
+      const promise = window.spark.testProvider();
       promise.then((r: any) => {
         if (!alive) return;
         setProviderModels(r.models || []);
