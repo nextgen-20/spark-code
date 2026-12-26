@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { listModels as listAIModels, localChat, sharedChat as requestSharedChat, sharedLogin as loginShared, sharedLogout as logoutShared, sharedStatus as getSharedStatus, testConnection as testAIConnection } from './ai-service';
-import { type RoutingTier } from './agent-brain';
+import { type RoutingTier, wantsToBuild } from './agent-brain';
 import { checkedPath, isBinaryOrGeneratedPath, isSensitivePath } from './permissions';
 import { inspectProject } from './project-intel';
 import { ChangeManager, lineStats } from './change-manager';
@@ -17,6 +17,10 @@ import { DirectorStore } from './core/director-store';
 import { DirectorService, defaultDirectorConfig } from './core/director-service';
 import { normalizeMode, sameRouteFallbacks } from './core/connection-manager';
 import { routeChat, testActiveConnection } from './core/chat-router';
+import { runCommand as runSafeCommand, killTree, redactSecrets } from './core/command-runner';
+import { createToolExecutor, TOOL_DEFINITIONS } from './core/agent-tools';
+import { createManagedWorkspace, prepareWorkspace } from './core/managed-workspace';
+import { detectPreviewPlan, PreviewManager } from './core/preview-manager';
 import { classifyNetworkError, classifyProviderError, executeWithProviderFallback, ProviderRequestError } from './core/provider-routing';
 import {
   callPersonalProviderChat,
@@ -64,7 +68,7 @@ function createWindow(){ win=new BrowserWindow({width:1440,height:960,minWidth:9
 ipcMain.handle('data:load',()=>loadData());
 ipcMain.handle('data:save',async(_,data)=>saveData(data));
 ipcMain.handle('workspace:pick',async()=>{ const r=await dialog.showOpenDialog(win,{properties:['openDirectory','createDirectory']}); if(r.canceled||!r.filePaths[0]) return null; const folder=r.filePaths[0]; return {id:randomUUID(),name:path.basename(folder),path:folder}; });
-ipcMain.handle('project:create',async(_,rawName:string)=>{ const name=String(rawName||'').trim().replace(/[<>:"/\\|?*\u0000-\u001f]/g,'-').replace(/[. ]+$/,'').slice(0,64); if(!name) throw Error('Enter a project name.'); if(/^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) throw Error('That name is reserved on Windows.'); const base=path.join(app.getPath('documents'),'Spark Code Projects'); await fs.mkdir(base,{recursive:true}); let folder=path.join(base,name), suffix=2; while(true){try{await fs.mkdir(folder);break;}catch(e:any){if(e.code!=='EEXIST')throw e;folder=path.join(base,`${name} ${suffix++}`);}} return {id:randomUUID(),name:path.basename(folder),path:folder}; });
+ipcMain.handle('project:create',async(_,rawName:string)=>createManagedWorkspace(path.join(app.getPath('documents'),'Spark Code Projects'),String(rawName||'')));
 ipcMain.handle('fs:list',async(_,root,rel='.')=>{ const dir=await checkedPath(root,rel); return (await fs.readdir(dir,{withFileTypes:true})).filter(e=>!['node_modules','.git','.next','dist'].includes(e.name)).map(e=>({name:e.name,path:path.relative(root,path.join(dir,e.name)).replaceAll('\\','/'),directory:e.isDirectory()})); });
 ipcMain.handle('fs:read',async(_,root,rel)=>{ const p=await checkedPath(root,rel); const st=await fs.stat(p); if(st.size>1_000_000) throw Error('File is larger than 1 MB.'); return {content:await fs.readFile(p,'utf8'),size:st.size,modifiedAt:st.mtime.toISOString()}; });
 ipcMain.handle('fs:write',async(_,root,rel,content)=>{ const p=await checkedPath(root,rel); await fs.mkdir(path.dirname(p),{recursive:true}); await fs.writeFile(p,content,'utf8'); return true; });
@@ -176,7 +180,7 @@ ipcMain.handle('director:reassign-task',async(_,runId:string,taskId:string,worke
 ipcMain.handle('director:respond-integration',async(_,runId:string,approved:boolean)=>directorService.respondIntegration(runId,approved));
 ipcMain.handle('director:update-config',async(_,runId:string,patch:any)=>directorService.updateRunConfig(runId,patch));
 
-const definitions=[{type:'function',function:{name:'list_files',description:'List files and folders inside the selected workspace.',parameters:{type:'object',properties:{path:{type:'string',description:'Relative folder path, default .'}},required:[]}}},{type:'function',function:{name:'read_file',description:'Read a text file from the selected workspace.',parameters:{type:'object',properties:{path:{type:'string'}},required:['path']}}},{type:'function',function:{name:'search_files',description:'Search text in workspace files.',parameters:{type:'object',properties:{query:{type:'string'}},required:['query']}}},{type:'function',function:{name:'write_file',description:'Create or replace a file inside the selected workspace. File changes are shown in the diff panel.',parameters:{type:'object',properties:{path:{type:'string'},content:{type:'string'}},required:['path','content']}}},{type:'function',function:{name:'run_command',description:'Run a normal developer command (tests, build, git). Destructive or credential-access commands are blocked.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}},{type:'function',function:{name:'start_dev_server',description:'Start a web app or local preview server as a persistent background task. Use this after building a web app; Spark will detect its localhost URL and open Preview.',parameters:{type:'object',properties:{command:{type:'string',description:'The project dev-server command, such as npm run dev'}},required:['command']}}},{type:'function',function:{name:'get_task_output',description:'Inspect output and status for a background task started by Spark.',parameters:{type:'object',properties:{taskId:{type:'string'}},required:['taskId']}}},{type:'function',function:{name:'git_status',description:'Get current git status and diff summary.',parameters:{type:'object',properties:{},required:[]}}}];
+const definitions=TOOL_DEFINITIONS;
 async function ipcMainCallList(root:string,rel:string){const dir=await checkedPath(root,rel);return (await fs.readdir(dir,{withFileTypes:true})).filter(e=>!['node_modules','.git','.next','dist'].includes(e.name)).map(e=>`${e.isDirectory()?'dir':'file'} ${path.relative(root,path.join(dir,e.name)).replaceAll('\\','/')}`);}
 async function ipcMainCallRead(root:string,rel:string){if(isSensitivePath(rel))return 'Blocked: sensitive/credential file contents are protected.';const p=await checkedPath(root,rel);const s=await fs.stat(p);if(isBinaryOrGeneratedPath(rel))return `Binary or generated file (${s.size} bytes) — skipped text read.`;if(s.size>300000)return `File is ${s.size} bytes (too large to read in full).`;return (await fs.readFile(p,'utf8')).slice(0,30000);}
 async function ipcMainCallSearch(root:string,q:string){const hits:string[]=[];async function walk(d:string){if(hits.length>=80)return;for(const e of await fs.readdir(d,{withFileTypes:true}).catch(()=>[])){if(['node_modules','.git','dist','.next'].includes(e.name))continue;const p=path.join(d,e.name);if(e.isDirectory())await walk(p);else{const rel=path.relative(root,p).replaceAll('\\','/');if(isSensitivePath(rel)||isBinaryOrGeneratedPath(rel))continue;try{const ls=(await fs.readFile(p,'utf8')).split(/\r?\n/);ls.forEach((l,i)=>{if(l.toLowerCase().includes(q.toLowerCase())&&hits.length<80)hits.push(`${rel}:${i+1}: ${l.slice(0,200)}`);});}catch{}}}}await walk(root);return hits;}
@@ -225,73 +229,13 @@ async function providerTest(){return testActiveConnection(await providerConfig()
 async function sharedStatus(){const cfg=await providerConfig();const result=await getSharedStatus(cfg,externalKey);if(!result.signedIn&&await externalKey('spark-session'))await removeExternalKey('spark-session');return {...result,secureStorage:secureCredentialStoreAvailable()};}
 async function sharedLogin(email:string,password:string){if(!secureCredentialStoreAvailable())throw Error('Secure OS credential storage is unavailable on this device.');const result=await loginShared(await providerConfig(),email,password);await saveExternalKey('spark-session',result.token);return {user:result.user,secureStorage:true};}
 async function sharedLogout(){const cfg=await providerConfig();await logoutShared(cfg,externalKey);await removeExternalKey('spark-session');return {signedIn:false};}
-const taskToolExecutor: ToolExecutor = async ({
-  name, args, root, chatId, taskId, capabilities, allowedTools, dirtyFiles,
-  onCommandStart, onCommandOutput, onCommandComplete, onFileChanged, registerProcess, unregisterProcess,
-}) => {
-  if (typeof root !== 'string' || !root.trim() || !path.isAbsolute(root)) {
-    return 'No workspace folder is selected. Ask the user to select a workspace folder first.';
-  }
-  if (!allowedTools.has(name)) return `Tool ${name} is not permitted for this request.`;
-  if (name === 'list_files') {
-    if (!capabilities['filesystem.read']) return 'filesystem.read is not permitted.';
-    return JSON.stringify(await ipcMainCallList(root, args.path || '.'));
-  }
-  if (name === 'read_file') {
-    if (!capabilities['filesystem.read']) return 'filesystem.read is not permitted.';
-    return await ipcMainCallRead(root, args.path);
-  }
-  if (name === 'search_files') {
-    if (!capabilities['filesystem.read']) return 'filesystem.read is not permitted.';
-    return JSON.stringify(await ipcMainCallSearch(root, args.query));
-  }
-  if (name === 'write_file') {
-    if (!capabilities['filesystem.write']) return 'filesystem.write is not permitted for this request.';
-    const rel = String(args.path || '');
-    if (isSensitivePath(rel)) return 'Blocked: sensitive/credential file cannot be modified.';
-    const dest = await checkedPath(root, rel);
-    let before = '';
-    let existed = false;
-    try { before = await fs.readFile(dest, 'utf8'); existed = true; } catch {}
-    const after = String(args.content ?? '');
-    const stats = lineStats(before, after);
-    const normRel = rel.replaceAll('\\', '/').replace(/^\.\//, '');
-    changeManager.record(taskId, { path: normRel, before, after, existed, ...stats, hadUserChanges: dirtyFiles.has(normRel) });
-    await fs.mkdir(path.dirname(dest), { recursive: true });
-    await fs.writeFile(dest, after, 'utf8');
-    onFileChanged(normRel, stats.addedLines, stats.removedLines);
-    return `Updated ${rel} (+${stats.addedLines}/-${stats.removedLines})`;
-  }
-  if (name === 'git_status') {
-    if (!capabilities['git.read']) return 'git.read is not permitted.';
-    const [s, d] = await Promise.all([runCommand('git status --short --branch', root, chatId), runCommand('git diff --no-ext-diff', root, chatId)]);
-    return JSON.stringify({ status: s.stdout, diff: d.stdout.slice(0, 18000) });
-  }
-  if (name === 'run_command' || name === 'start_dev_server') {
-    if (!capabilities['terminal.execute']) return 'terminal.execute is not permitted for this request.';
-    const cmd = String(args.command || '');
-    if (name === 'start_dev_server') return JSON.stringify(startBackgroundTask(cmd, root, chatId));
-    const commandId = randomUUID();
-    const started = Date.now();
-    onCommandStart(commandId, cmd);
-    const result = await new Promise<{ command: string; cwd: string; stdout: string; stderr: string; exitCode: number }>(resolve => {
-      const child = spawn(cmd, { cwd: root, shell: true, windowsHide: true });
-      registerProcess(child);
-      let stdout = '';
-      let stderr = '';
-      child.stdout.on('data', d => { const t = d.toString(); stdout += t; onCommandOutput(commandId, 'stdout', t); });
-      child.stderr.on('data', d => { const t = d.toString(); stderr += t; onCommandOutput(commandId, 'stderr', t); });
-      child.on('close', code => { unregisterProcess(child); onCommandComplete(commandId, code ?? 1, Date.now() - started); resolve({ command: cmd, cwd: root, stdout, stderr, exitCode: code ?? 1 }); });
-      child.on('error', e => { unregisterProcess(child); onCommandComplete(commandId, 1, Date.now() - started); resolve({ command: cmd, cwd: root, stdout, stderr: String(e), exitCode: 1 }); });
-    });
-    return JSON.stringify(result);
-  }
-  if (name === 'get_task_output') {
-    const t = tasks.get(String(args.taskId));
-    return t ? JSON.stringify({ ...publicTask(t), previewUrl: t.previewUrl }) : 'Task not found.';
-  }
-  return 'Unknown tool';
-};
+const taskToolExecutor: ToolExecutor = createToolExecutor({
+  recordChange:(taskId,change)=>changeManager.record(taskId,change),
+  search:(root,q)=>ipcMainCallSearch(root,q),
+  git:(root,args)=>runCommand(`git ${args}`,root),
+  startBackground:(cmd,cwd,chatId)=>startBackgroundTask(cmd,cwd,chatId),
+  getBackground:id=>{const t=tasks.get(id);return t?{...publicTask(t),previewUrl:t.previewUrl}:undefined;},
+});
 
 const taskManager = new TaskManager(
   eventBus,
@@ -333,7 +277,56 @@ eventBus.subscribe(event => {
   if (event.type === 'tool.started') send('agent:event', { text: `Using ${String(event.payload.tool || '').replaceAll('_', ' ')}…` });
 });
 
+const previewManager = new PreviewManager();
+type PreviewOutcome = { ok: boolean; kind: 'static' | 'script' | 'none'; url?: string; message: string };
+const tail = (t: string, n = 1500) => redactSecrets(String(t || '')).trim().slice(-n);
+
+/** Make sure the project is running in the managed preview, or explain exactly why not. */
+async function ensurePreview(root: string, chatId: string): Promise<PreviewOutcome> {
+  const plan = await detectPreviewPlan(root);
+  if (plan.kind === 'none') return { ok: false, kind: 'none', message: plan.reason };
+  if (plan.kind === 'static') {
+    try {
+      const r = await previewManager.startStatic(root);
+      send('agent:event', { chatId, text: 'Preview is ready.', previewUrl: r.url });
+      return { ok: true, kind: 'static', url: r.url, message: r.reused ? 'Preview refreshed.' : 'Preview started.' };
+    } catch (e: any) { return { ok: false, kind: 'static', message: `The preview server could not start: ${String(e?.message || e)}` }; }
+  }
+  const running = [...tasks.values()].find(t => t.cwd === root && t.status === 'running' && t.previewUrl);
+  if (running) return { ok: true, kind: 'script', url: running.previewUrl, message: 'Preview is running; it updates as files change.' };
+  const started = startBackgroundTask(plan.command, root, chatId);
+  const deadline = Date.now() + 60_000;
+  while (Date.now() < deadline) {
+    await new Promise(r => setTimeout(r, 400));
+    const t = tasks.get(started.id);
+    if (!t) break;
+    if (t.previewUrl) return { ok: true, kind: 'script', url: t.previewUrl, message: `Started with "${plan.command}".` };
+    if (t.status !== 'running') return { ok: false, kind: 'script', message: `"${plan.command}" stopped with an error (exit code ${t.exitCode ?? '?'}):\n${tail(`${t.stderr}\n${t.stdout}`)}` };
+  }
+  const t = tasks.get(started.id);
+  return { ok: false, kind: 'script', message: `"${plan.command}" is running but did not report a web address within 60 seconds.\n${tail(`${t?.stdout || ''}\n${t?.stderr || ''}`, 800)}` };
+}
+
+async function stopPreviewFor(root: string) {
+  await previewManager.stop(root).catch(() => {});
+  for (const t of tasks.values()) if (t.cwd === root && t.status === 'running' && t.child) { killTree(t.child); t.status = 'stopped'; send('task:update', publicTask(t)); }
+}
+app.on('before-quit', () => {
+  // Never leave dev servers running after the app closes.
+  void previewManager.stopAll();
+  for (const t of tasks.values()) if (t.child) { try { killTree(t.child); } catch { /* already gone */ } }
+});
+ipcMain.handle('preview:stop', async (_, root: string) => { await stopPreviewFor(String(root || '')); return true; });
+ipcMain.handle('preview:ensure', async (_, root: string, chatId: string) => ensurePreview(String(root || ''), String(chatId || '')));
+
 async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true }: any) {
+  let project: { id: string; name: string; path: string } | null = null;
+  // Build request with no folder open: create a managed project folder and work inside it.
+  const prepared = await prepareWorkspace({ root, prompt: String(userMessage || ''), baseDir: path.join(app.getPath('documents'), 'Spark Code Projects') }, wantsToBuild);
+  if (prepared.project) {
+    project = prepared.project; root = project.path; projectId = project.id;
+    send('agent:event', { chatId, text: `Created project "${project.name}".` });
+  }
   const task = await taskManager.startTask({
     chatId: String(chatId || ''),
     projectId: projectId ? String(projectId) : null,
@@ -343,7 +336,11 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
     model: String(model || 'auto'),
     trusted: trusted !== false,
   });
-  const previewUrl = [...tasks.values()].reverse().find(t => t.chatId === chatId && t.previewUrl)?.previewUrl;
+  let preview: PreviewOutcome | null = null;
+  if (root && task.status === 'completed' && task.changes.length) {
+    preview = await ensurePreview(String(root), String(chatId || '')).catch((e: any) => ({ ok: false, kind: 'none' as const, message: String(e?.message || e) }));
+  }
+  const previewUrl = preview?.url || [...tasks.values()].reverse().find(t => t.chatId === chatId && t.previewUrl)?.previewUrl;
   return {
     taskId: task.id,
     status: task.status,
@@ -358,6 +355,8 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
     verification: task.verification,
     stages: task.stages,
     previewUrl,
+    preview,
+    project,
   };
 }
 

@@ -356,6 +356,7 @@ export default function App() {
 
   const detachWorkspace = () => {
     if (!confirmWorkspaceChangeIfBusy()) return;
+    if (project?.path) void window.spark.stopPreview?.(project.path);
     setActiveProject('');
     setWorkPanelTab(null);
     setWorkspaceMenuOpen(false);
@@ -488,12 +489,21 @@ export default function App() {
         model: target.model || provider.model,
       });
       await refreshTasks();
+      // A build request with no folder open gets a managed project; attach it to this chat.
+      if (result.project) {
+        setProjects(old => (old.some(x => x.path === result.project.path) ? old : [result.project, ...old]));
+        setActiveProject(result.project.id);
+      }
+      const previewNote = result.preview && !result.preview.ok && result.preview.kind !== 'none'
+        ? `\n\nThe preview could not start. ${result.preview.message}`
+        : '';
       patchChat(targetId, c => ({
         ...c,
+        projectId: result.project ? result.project.id : c.projectId,
         title: (c.title === 'New chat' || c.title === 'New conversation' || !c.title) ? nextTitle : c.title,
         messages: [...c.messages, {
           role: 'assistant',
-          content: result.answer || (result.error ? `Task failed: ${result.error}` : 'Done.'),
+          content: (result.answer || (result.error ? `Task failed: ${result.error}` : 'Done.')) + previewNote,
           steps: result.stages || [],
           interrupted: !!result.interrupted || result.status === 'failed',
           changes: result.changes || [],
@@ -502,6 +512,7 @@ export default function App() {
         updatedAt: now(),
       }));
       if (result.previewUrl) setPreviewUrl(result.previewUrl);
+      if (result.preview?.ok && result.preview.url) { setPreviewUrl(result.preview.url); setWorkPanelTab('preview'); }
       if (result.changes?.length) await refreshGit();
     } catch (e: any) {
       await refreshTasks();

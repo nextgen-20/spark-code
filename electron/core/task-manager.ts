@@ -22,7 +22,17 @@ export type ModelRunner = (params: {
   onDelta: (delta: string) => void;
 }) => Promise<any>;
 
+const MAX_REPAIR_ATTEMPTS = 3;
+/** Heuristic: a reply that hands the user code or commands to run themselves. */
+export function looksLikeHandoff(text: string): boolean {
+  if (!text) return false;
+  const hasCode = /```/.test(text);
+  const asksUser = /\b(?:run|execute|paste|copy|save|create|type|open)\b[^.\n]{0,60}\b(?:this|the following|these|below|command|terminal|file|folder)\b/i.test(text) || /\byou(?:'ll| will| can| should| need to)\b/i.test(text);
+  return hasCode && asksUser;
+}
+
 export type ToolExecutor = (params: {
+  abortSignal?: AbortSignal;
   name: string;
   args: any;
   root: string;
@@ -259,7 +269,13 @@ export class TaskManager {
       const messages: any[] = [{ role: 'system', content: systemPrompt }, ...recentHistory, { role: 'user', content: input.prompt }];
 
       let answer = '';
-      for (let round = 0; round < plan.maxRounds; round++) {
+      let exhausted = false;
+      let nudged = false;
+      let toolCallsMade = 0;
+      const runRounds = async (maxRounds: number) => {
+      let lastHadTools = false;
+      for (let round = 0; round < maxRounds; round++) {
+        lastHadTools = false;
         if (controller.signal.aborted) break;
         const response = await this.runModel({
           messages,
@@ -283,7 +299,18 @@ export class TaskManager {
           answer = msg.content;
           task.finalResponse = answer;
         }
-        if (!hasWorkspace || !selectedTools.length || !msg.tool_calls?.length) break;
+        if (!msg.tool_calls?.length) {
+          // The model answered with code or commands instead of acting. Push it, once, to do the work itself.
+          if (hasWorkspace && selectedTools.length && !nudged && toolCallsMade === 0 && looksLikeHandoff(String(msg.content || ''))) {
+            nudged = true;
+            messages.push({ role: 'user', content: 'You have tools for this project. Do not give me code or commands to run. Create and edit the files and run the commands yourself, then tell me what happened.' });
+            continue;
+          }
+          break;
+        }
+        if (!hasWorkspace || !selectedTools.length) break;
+        lastHadTools = true;
+        toolCallsMade += msg.tool_calls.length;
 
         for (const call of msg.tool_calls) {
           if (controller.signal.aborted) break;
@@ -321,6 +348,7 @@ export class TaskManager {
           this.bus.publish(taskId, 'tool.started', { tool: toolName, args });
           try {
             const output = await this.executeTool({
+              abortSignal: controller.signal,
               name: toolName,
               args,
               root: input.root,
@@ -351,6 +379,18 @@ export class TaskManager {
         }
       }
 
+      exhausted = lastHadTools;
+      };
+      await runRounds(plan.maxRounds);
+      if (exhausted && !controller.signal.aborted) {
+        // Out of steps while still working: get an honest status instead of a stale half-sentence.
+        messages.push({ role: 'user', content: 'You have used your step budget. Without calling any tool, say what is finished, what is not, and what should happen next.' });
+        const wrap = await this.runModel({ messages, tools: [], model: input.model && input.model !== 'auto' ? input.model : undefined, tier: plan.routingTier, abortSignal: controller.signal, onDelta: () => {} });
+        const wrapText = wrap?.choices?.[0]?.message?.content;
+        answer = `I ran out of steps before finishing.\n\n${typeof wrapText === 'string' && wrapText ? wrapText : 'Some work may be incomplete.'}`;
+        task.finalResponse = answer;
+      }
+
       completeStage(hasWorkspace ? 'Executing task' : 'Generating response');
 
       if (controller.signal.aborted) {
@@ -366,9 +406,25 @@ export class TaskManager {
         await setStatus('verifying');
         startStage('Verification');
         this.bus.publish(taskId, 'verification.started', { files: task.changes });
-        const verification = await runVerification(input.root, task.changes);
-        task.verification = verification;
+        let verification = await runVerification(input.root, task.changes);
         this.bus.publish(taskId, 'verification.completed', verification);
+        // Failed checks go back to the model so it can fix them, a few times at most.
+        for (let attempt = 1; verification.status === 'FAILED' && attempt <= MAX_REPAIR_ATTEMPTS && !controller.signal.aborted; attempt++) {
+          const detail = verification.checks.filter(c => c.status === 'FAIL').map(c => `${c.summary}\n${c.outputTail}`).join('\n---\n').slice(0, 6000);
+          await setStatus('running');
+          this.bus.publish(taskId, 'agent.stage_started', { stage: `Fixing (attempt ${attempt})` });
+          messages.push({ role: 'user', content: `The automated check failed:\n${detail}\n\nFind the cause, fix it with your tools, and stop when it should pass.` });
+          await runRounds(12);
+          task.diffs = this.checkpoints.getConsolidatedDiffs(taskId);
+          task.changes = task.diffs.map(d => d.path);
+          await setStatus('verifying');
+          verification = await runVerification(input.root, task.changes);
+          this.bus.publish(taskId, 'verification.completed', verification);
+        }
+        task.verification = verification;
+        if (verification.status === 'FAILED') {
+          answer = `${answer}\n\nThe final check still fails: ${verification.reason}. I could not fix it automatically.`.trim();
+        }
         completeStage('Verification');
       }
 
