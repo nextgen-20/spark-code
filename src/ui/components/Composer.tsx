@@ -1,5 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUp, ChevronDown, FolderOpen, Plus, Square, X } from 'lucide-react';
+import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { ArrowUp, FileCode2, FolderOpen, Plus, Square, X } from 'lucide-react';
+import ModelPicker from './ModelPicker';
+
+export type ComposerHandle = { focus: () => void };
 
 type Props = {
   project?: { id: string; name: string; path: string };
@@ -14,49 +17,44 @@ type Props = {
   onAttachWorkspace: () => void;
   onNewProject: () => void;
   onDetachWorkspace: () => void;
+  providerMode: string;
+  connection: 'checking' | 'connected' | 'disconnected';
+  hasModels: boolean;
+  activeFile: string;
+  attachActiveFile: boolean;
+  setAttachActiveFile: (v: boolean) => void;
 };
 
-export default function Composer({
+const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   project, prompt, setPrompt, isBusy, selectedModel, selectableModels,
   onSelectModel, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
-}: Props) {
+  providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile,
+}, ref) {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
+  useImperativeHandle(ref, () => ({ focus: () => composerRef.current?.focus() }));
 
   useEffect(() => {
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 200)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
   }, [prompt]);
 
   return (
     <div className="composer-zone">
       <div className="composer">
-        <div className="composer-head">
-          <button
-            type="button"
-            className={`workspace-label ${project ? '' : 'no-workspace'}`}
-            onClick={onAttachWorkspace}
-            title={project?.path || 'Attach a project folder (optional)'}
-          >
-            <FolderOpen size={13} />
-            <span>{project?.name || 'No workspace'}</span>
-            <ChevronDown size={12} />
+        <div className="context-row" aria-label="Context">
+          <button type="button" className={`ctx-chip ${project ? '' : 'warn'}`} onClick={onAttachWorkspace} title={project?.path || 'Open a folder so the agent can work on files'}>
+            <FolderOpen size={12} /> {project?.name || 'No folder'}
           </button>
-          {project && (
-            <button
-              type="button"
-              className="workspace-detach"
-              onClick={onDetachWorkspace}
-              title="Detach workspace (return to chat mode)"
-            >
-              <X size={11} />
+          {project && activeFile && (
+            <button type="button" className={`ctx-chip ${attachActiveFile ? 'on' : ''}`} aria-pressed={attachActiveFile} onClick={() => setAttachActiveFile(!attachActiveFile)} title="Tell the agent which file you have open">
+              <FileCode2 size={12} /> {activeFile.split('/').pop()}
+              {attachActiveFile ? <X size={11} /> : <Plus size={11} />}
             </button>
           )}
-          {project && <span className="composer-path" title={project.path}>{project.path}</span>}
-          <div className="composer-head-spacer" />
-          <span className="composer-mode-badge">{project ? 'Agent' : 'Chat'}</span>
+          <span className="ctx-mode">{project ? 'Agent' : 'Chat'}</span>
         </div>
 
         <textarea
@@ -69,63 +67,37 @@ export default function Composer({
               onSend();
             }
           }}
-          placeholder={project ? `Ask Spark to work in ${project.name}…` : 'Do anything…'}
+          placeholder={project ? `Ask Spark to work in ${project.name}…` : 'Ask anything, or open a folder to let Spark edit code'}
+          aria-label="Message Spark Code"
           rows={2}
         />
 
         <div className="composer-foot">
           <div className="composer-left">
             <div className="plus-wrap">
-              <button
-                type="button"
-                className="plus-btn"
-                title="Attach workspace or create project"
-                onClick={() => setPlusMenuOpen(o => !o)}
-              >
-                <Plus size={14} />
+              <button type="button" className="icon-btn" title="Workspace options" aria-label="Workspace options" aria-expanded={plusMenuOpen} onClick={() => setPlusMenuOpen(o => !o)}>
+                <Plus size={15} />
               </button>
               {plusMenuOpen && (
-                <div className="plus-menu">
-                  <button type="button" onClick={() => { setPlusMenuOpen(false); onAttachWorkspace(); }}>
-                    <FolderOpen size={13} /> Attach workspace folder
-                  </button>
-                  <button type="button" onClick={() => { setPlusMenuOpen(false); onNewProject(); }}>
-                    <Plus size={13} /> New project folder
-                  </button>
-                  {project && (
-                    <button type="button" onClick={() => { setPlusMenuOpen(false); onDetachWorkspace(); }}>
-                      <X size={13} /> Detach workspace
-                    </button>
-                  )}
+                <div className="plus-menu" role="menu" onMouseLeave={() => setPlusMenuOpen(false)}>
+                  <button type="button" role="menuitem" onClick={() => { setPlusMenuOpen(false); onAttachWorkspace(); }}><FolderOpen size={13} /> Open folder…</button>
+                  <button type="button" role="menuitem" onClick={() => { setPlusMenuOpen(false); onNewProject(); }}><Plus size={13} /> New project…</button>
+                  {project && <button type="button" role="menuitem" onClick={() => { setPlusMenuOpen(false); onDetachWorkspace(); }}><X size={13} /> Close folder</button>}
                 </div>
               )}
             </div>
-            <span className="composer-keys"><kbd>Enter</kbd> send <span>·</span> <kbd>Shift+Enter</kbd> newline</span>
+            <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} hasModels={hasModels} />
           </div>
-
           <div className="composer-right">
-            <label className="model-label">
-              <select aria-label="AI provider and model" value={selectedModel} onChange={e => onSelectModel(e.target.value)}>
-                {selectableModels.map(model => {
-                  const providerName = model.startsWith('gemini:') ? 'Gemini' : model.startsWith('nvidia:') ? 'NVIDIA' : model.startsWith('groq:') ? 'Groq' : model.startsWith('openai:') ? 'OpenAI' : 'FreeLLMAPI';
-                  const label = model === 'auto' ? 'Auto' : model === 'auto:fast' ? 'Auto · Fast' : `${providerName} · ${model.replace(/^(gemini|nvidia|groq|openai):/, '')}`;
-                  return <option key={model} value={model}>{label}</option>;
-                })}
-              </select>
-              <ChevronDown size={12} />
-            </label>
-            <button
-              type="button"
-              className={`send-btn ${isBusy ? 'stop' : ''}`}
-              onClick={isBusy ? onStop : onSend}
-              disabled={!prompt.trim() && !isBusy}
-              title={isBusy ? 'Stop' : 'Send'}
-            >
-              {isBusy ? <Square size={13} /> : <ArrowUp size={15} />}
+            <span className="composer-keys"><kbd>Enter</kbd> send</span>
+            <button type="button" className={`send-btn ${isBusy ? 'stop' : ''}`} onClick={isBusy ? onStop : onSend} disabled={!prompt.trim() && !isBusy} title={isBusy ? 'Stop' : 'Send'} aria-label={isBusy ? 'Stop' : 'Send'}>
+              {isBusy ? <Square size={12} /> : <ArrowUp size={15} />}
             </button>
           </div>
         </div>
       </div>
     </div>
   );
-}
+});
+
+export default Composer;

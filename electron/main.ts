@@ -15,6 +15,7 @@ import { ApprovalManager } from './core/approval-manager';
 import { TaskManager, type ToolExecutor } from './core/task-manager';
 import { DirectorStore } from './core/director-store';
 import { DirectorService, defaultDirectorConfig } from './core/director-service';
+import { createProviderRegistry, dispatchChat, normalizeMode, sameRouteFallbacks } from './core/connection-manager';
 import { classifyNetworkError, classifyProviderError, executeWithProviderFallback, ProviderRequestError } from './core/provider-routing';
 import {
   callPersonalProviderChat,
@@ -54,7 +55,7 @@ async function externalKey(provider='openai'){return (await readExternalCredenti
 async function saveExternalKey(provider:string,key:string){if(!['openai','openrouter','gemini','groq','custom','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');if(!secureCredentialStoreAvailable())throw Error('Secure OS credential storage is unavailable on this device.');if(typeof key!=='string'||key.trim().length<8||key.length>4096)throw Error('Enter a valid credential.');const current=await readExternalCredentials();current[provider]=key.trim();await fs.mkdir(dbDir(),{recursive:true});await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});}
 async function removeExternalKey(provider:string){if(!['openai','openrouter','gemini','groq','custom','github','freellmapi','spark-session'].includes(provider))throw Error('This provider is not supported.');const current=await readExternalCredentials();delete current[provider];if(Object.keys(current).length)await fs.writeFile(externalSecretFile(),safeStorage.encryptString(JSON.stringify(current)),{mode:0o600});else await fs.unlink(externalSecretFile()).catch(()=>{});}
 async function clientSessionId(){try{return (await fs.readFile(sessionFile(),'utf8')).trim();}catch{const id=randomUUID();await fs.mkdir(dbDir(),{recursive:true});await fs.writeFile(sessionFile(),id,{mode:0o600});return id;}}
-const loadData = async () => { try { const data=JSON.parse(await fs.readFile(dataFile(),'utf8'));const p=data.provider||{};const legacyUrl=p.remoteBaseUrl||p.baseUrl||process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;const isPersonal=p.mode==='personal'||p.mode==='local';p.mode=isPersonal?(p.mode==='local'?'local':'personal'):'shared';p.personalProvider=p.personalProvider||'freellm';p.baseUrlsByProvider=p.baseUrlsByProvider&&typeof p.baseUrlsByProvider==='object'?p.baseUrlsByProvider:{};p.localBaseUrl=p.localBaseUrl||defaultLocalFreeLLMApiUrl;p.remoteBaseUrl=legacyUrl==='http://localhost:3001/v1'?process.env.SPARK_CODE_API_URL||defaultSparkApiUrl:legacyUrl;p.baseUrl=isPersonal?p.localBaseUrl:p.remoteBaseUrl;p.localModel=p.localModel||'auto';p.remoteModel=p.remoteModel||((p.model&&p.model!=='auto')?p.model:'auto');p.model=isPersonal?(p.personalModel||p.localModel||'auto'):(p.remoteModel||'auto');p.selectedProvider=isPersonal?p.personalProvider:p.selectedProvider||'auto';p.name=isPersonal?'Personal API Key':'Shared AI';p.fallbackModels=Array.isArray(p.fallbackModels)?p.fallbackModels:[];p.maxFallbackAttempts=Number.isFinite(p.maxFallbackAttempts)?Math.max(0,Math.min(5,p.maxFallbackAttempts)):2;if(p.model==='')p.model='auto';data.provider=p;return data; } catch { const remote=process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;return { projects:[], chats:[], provider:{ name:'Shared AI',mode:'shared',personalProvider:'gemini',baseUrlsByProvider:{},baseUrl:remote,remoteBaseUrl:remote,localBaseUrl:defaultLocalFreeLLMApiUrl,model:'auto',remoteModel:'auto',localModel:'auto',selectedProvider:'auto',fallbackModels:[],maxFallbackAttempts:2,externalBaseUrl:'https://api.openai.com' } }; } };
+const loadData = async () => { try { const data=JSON.parse(await fs.readFile(dataFile(),'utf8'));const p=data.provider||{};const legacyUrl=p.remoteBaseUrl||p.baseUrl||process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;p.mode=normalizeMode(p);const isPersonal=p.mode!=='shared';p.personalProvider=(p.personalProvider&&p.personalProvider!=='freellm')?p.personalProvider:'gemini';p.baseUrlsByProvider=p.baseUrlsByProvider&&typeof p.baseUrlsByProvider==='object'?p.baseUrlsByProvider:{};p.localBaseUrl=p.localBaseUrl||defaultLocalFreeLLMApiUrl;p.remoteBaseUrl=legacyUrl==='http://localhost:3001/v1'?process.env.SPARK_CODE_API_URL||defaultSparkApiUrl:legacyUrl;p.baseUrl=isPersonal?p.localBaseUrl:p.remoteBaseUrl;p.localModel=p.localModel||'auto';p.remoteModel=p.remoteModel||((p.model&&p.model!=='auto')?p.model:'auto');p.model=p.mode==='local'?(p.localModel||'auto'):p.mode==='personal'?(p.personalModel||'auto'):(p.remoteModel||'auto');p.selectedProvider=p.mode==='local'?'freellm':p.mode==='personal'?p.personalProvider:p.selectedProvider||'auto';p.name=p.mode==='local'?'Local (FreeLLM)':p.mode==='personal'?'Own key':'Shared AI';p.fallbackModels=Array.isArray(p.fallbackModels)?p.fallbackModels:[];p.maxFallbackAttempts=Number.isFinite(p.maxFallbackAttempts)?Math.max(0,Math.min(5,p.maxFallbackAttempts)):2;if(p.model==='')p.model='auto';data.provider=p;return data; } catch { const remote=process.env.SPARK_CODE_API_URL||defaultSparkApiUrl;return { projects:[], chats:[], provider:{ name:'Shared AI',mode:'shared',personalProvider:'gemini',baseUrlsByProvider:{},baseUrl:remote,remoteBaseUrl:remote,localBaseUrl:defaultLocalFreeLLMApiUrl,model:'auto',remoteModel:'auto',localModel:'auto',selectedProvider:'auto',fallbackModels:[],maxFallbackAttempts:2,externalBaseUrl:'https://api.openai.com' } }; } };
 const saveData = async (data:any) => fs.writeFile(dataFile(), JSON.stringify(data,null,2), { mode:0o600 });
 function send(channel:string,payload:any){ win?.webContents.send(channel,payload); }
 function createWindow(){ win=new BrowserWindow({width:1440,height:960,minWidth:950,minHeight:650,backgroundColor:'#10100f',title:'Spark Code',icon:path.join(app.getAppPath(),'assets','brand','spark-mark-256.png'),webPreferences:{preload:path.join(__dirname,'preload.js'),contextIsolation:true,nodeIntegration:false,sandbox:true}}); if(process.env.VITE_DEV_SERVER_URL) win.loadURL(process.env.VITE_DEV_SERVER_URL); else win.loadFile(path.join(__dirname,'../dist/index.html')); }
@@ -197,79 +198,34 @@ async function cloneGitHubRepo(repo:string){if(typeof repo!=='string'||!/^[-\w.]
 function retryableProviderError(status:number){return status===408||status===409||status===429||status>=500;}
 async function callOneModel(messages:Message[],toolsArg:boolean|any[],model:string,cfg:any,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
   const activeTools=Array.isArray(toolsArg)?toolsArg:(toolsArg?definitions:[]);
-  const prefixMatch = model.match(/^(gemini|groq|openai|freellm|openrouter|custom):(.+)$/);
-  const explicitPrefix = prefixMatch?.[1] as PersonalProviderId | undefined;
-  const isPersonalMode = cfg.mode === 'personal' || cfg.mode === 'local';
-
-  if (explicitPrefix && (explicitPrefix !== 'gemini' || !!(await externalKey('gemini')))) {
-    const desc = PERSONAL_PROVIDERS[explicitPrefix];
-    const key = await externalKey(desc.keySlot);
-    const customUrl = cfg.baseUrlsByProvider?.[explicitPrefix]
-      || (explicitPrefix === 'freellm' ? cfg.localBaseUrl
-        : explicitPrefix === 'openai' ? cfg.externalBaseUrl
-        : explicitPrefix === 'gemini' ? cfg.geminiBaseUrl
-        : explicitPrefix === 'openrouter' ? cfg.openrouterBaseUrl
-        : undefined);
-    return callPersonalProviderChat({
-      id: explicitPrefix,
-      key,
-      customUrl,
-      model,
-      messages,
-      tools: activeTools,
-      abortSignal,
-      onDelta,
-    });
-  }
-
-  if (isPersonalMode) {
-    const pid: PersonalProviderId = cfg.mode === 'local' ? 'freellm' : (cfg.personalProvider || 'freellm');
-    if (pid === 'freellm') {
-      return localChat(cfg, messages, activeTools, model, externalKey, abortSignal, onDelta);
-    }
-    const desc = PERSONAL_PROVIDERS[pid];
-    const key = await externalKey(desc.keySlot);
-    const customUrl = cfg.baseUrlsByProvider?.[pid]
-      || (pid === 'openai' ? cfg.externalBaseUrl
-        : pid === 'gemini' ? cfg.geminiBaseUrl
-        : pid === 'openrouter' ? cfg.openrouterBaseUrl
-        : undefined);
-    return callPersonalProviderChat({
-      id: pid,
-      key,
-      customUrl,
-      model,
-      messages,
-      tools: activeTools,
-      abortSignal,
-      onDelta,
-    });
-  }
-
-  const sharedPrefix = model.split(':')[0];
-  const provider = ['gemini', 'nvidia', 'groq'].includes(sharedPrefix) ? sharedPrefix : cfg.selectedProvider || 'auto';
-  return requestSharedChat(cfg, messages, activeTools, model, provider, externalKey, clientSessionId, tier, abortSignal, onDelta);
+  // One route per request, decided only by the active mode (connection-manager).
+  // A model that belongs to another mode is an error, never silently rerouted.
+  const registry=createProviderRegistry({
+    local:(route,req)=>localChat(cfg,req.messages,req.tools,route.model,externalKey,req.abortSignal,req.onDelta),
+    shared:(route,req)=>requestSharedChat(cfg,req.messages,req.tools,route.model,route.provider,externalKey,clientSessionId,tier,req.abortSignal,req.onDelta),
+    personal:async(route,req)=>{
+      const desc=PERSONAL_PROVIDERS[route.provider];
+      const key=await externalKey(desc.keySlot);
+      const customUrl=cfg.baseUrlsByProvider?.[route.provider]||(route.provider==='openai'?cfg.externalBaseUrl:route.provider==='gemini'?cfg.geminiBaseUrl:route.provider==='openrouter'?cfg.openrouterBaseUrl:undefined);
+      return callPersonalProviderChat({id:route.provider,key,customUrl,model:route.model,messages:req.messages,tools:req.tools,abortSignal:req.abortSignal,onDelta:req.onDelta});
+    },
+  });
+  return dispatchChat(registry,cfg,{messages,tools:activeTools,model,tier,abortSignal,onDelta});
 }
 async function callFreeLLM(messages:Message[],toolsArg:boolean|any[]=true,model?:string,tier:RoutingTier='coding',abortSignal?:AbortSignal,onDelta?:(d:string)=>void){
   const cfg=await providerConfig();
   const primary=model||cfg.model||'auto';
-  const orKey=await externalKey('openrouter');
-  const orModel=String(cfg.openrouterModel||'').trim()||'openrouter:anthropic/claude-opus-4-5';
-  const rawOrder=[
-    primary,
-    ...(Array.isArray(cfg.fallbackModels)?cfg.fallbackModels:[]),
-    ...(orKey&&cfg.openrouterFallbackEnabled!==false?[orModel]:[]),
-  ].filter((item:string)=>typeof item==='string'&&item);
+  // Fallbacks are only ever other models on the SAME route (same mode and
+  // provider). Cross-provider or cross-mode fallback never happens; if the
+  // route fails the user sees the error and decides (retry or switch mode).
+  const same=sameRouteFallbacks(normalizeMode(cfg),primary,cfg.fallbackModels,{personalProvider:cfg.personalProvider,selectedProvider:cfg.selectedProvider});
   const maxSteps=Math.max(1,Math.min(6,Number(cfg.maxFallbackAttempts??2)+1));
-  const candidates=rawOrder.slice(0,maxSteps).map(id=>({
-    id,
-    label:id.startsWith('openrouter:')?`OpenRouter (${id.slice('openrouter:'.length)})`:id.startsWith('openai:')?`External (${id.slice('openai:'.length)})`:id,
-  }));
+  const candidates=[primary,...same].slice(0,maxSteps).map(id=>({id,label:id}));
   return executeWithProviderFallback({
     candidates,
     abortSignal,
     onFallback:(from,to,reason)=>{
-      send('agent:event',{text:`Fallback: ${from.label} failed (${reason}). Switched to ${to.label}.`});
+      send('agent:event',{text:`Model ${from.label} failed (${reason}). Trying your configured same-provider fallback ${to.label}.`});
     },
     runCandidate:candidate=>callOneModel(messages,toolsArg,candidate.id,cfg,tier,abortSignal,onDelta),
   });

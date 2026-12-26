@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Eye, EyeOff, KeyRound, LoaderCircle, LogOut, RefreshCw, ShieldCheck, Trash2 } from 'lucide-react';
+import { modeOf, MODE_LABEL } from './providers';
 import sparkMark from '../../assets/brand/spark-mark-64.png';
 
-type PersonalProviderId = 'gemini' | 'groq' | 'openai' | 'freellm' | 'openrouter' | 'custom';
+type PersonalProviderId = 'gemini' | 'groq' | 'openai' | 'openrouter' | 'custom';
 type ProviderConfig = Record<string, any>;
 type ModelMeta = Record<string, { provider?: string; contextLength?: number | null; capabilities?: Record<string, boolean>; metadata?: Record<string, unknown> }>;
 
@@ -10,7 +11,6 @@ const PERSONAL_PROVIDER_LIST: { id: PersonalProviderId; label: string; defaultUr
   { id: 'gemini', label: 'Google AI Studio (Gemini API)', defaultUrl: 'https://generativelanguage.googleapis.com/v1beta', placeholder: 'AIza...', needsUrl: false },
   { id: 'groq', label: 'Groq', defaultUrl: 'https://api.groq.com/openai/v1', placeholder: 'gsk_...', needsUrl: false },
   { id: 'openai', label: 'OpenAI', defaultUrl: 'https://api.openai.com/v1', placeholder: 'sk-...', needsUrl: false },
-  { id: 'freellm', label: 'FreeLLM', defaultUrl: 'http://127.0.0.1:31415/v1', placeholder: 'Optional for local FreeLLM server', needsUrl: true },
   { id: 'openrouter', label: 'OpenRouter', defaultUrl: 'https://openrouter.ai/api/v1', placeholder: 'sk-or-v1-...', needsUrl: false },
   { id: 'custom', label: 'Custom OpenAI-compatible provider', defaultUrl: '', placeholder: 'Enter provider API key', needsUrl: true },
 ];
@@ -41,6 +41,9 @@ export default function ProviderSettings({
   const [showCustomUrl, setShowCustomUrl] = useState(false);
   const [discoverySupported, setDiscoverySupported] = useState(true);
   const [manualModel, setManualModel] = useState('');
+  const [localKeySaved, setLocalKeySaved] = useState(false);
+  const [localKeyInput, setLocalKeyInput] = useState('');
+  const [showLocalKey, setShowLocalKey] = useState(false);
 
   const [signedIn, setSignedIn] = useState(false);
   const [userEmail, setUserEmail] = useState('');
@@ -49,10 +52,12 @@ export default function ProviderSettings({
   const [passwordInput, setPasswordInput] = useState('');
   const [authMessage, setAuthMessage] = useState('');
 
-  const isPersonal = provider.mode === 'personal' || provider.mode === 'local';
-  const activePid: PersonalProviderId = (provider.personalProvider as PersonalProviderId) || (provider.mode === 'local' ? 'freellm' : 'gemini');
+  const mode = modeOf(provider.mode);
+  const isPersonal = mode === 'personal'; // "Own key"
+  const isLocal = mode === 'local';
+  const activePid: PersonalProviderId = PERSONAL_PROVIDER_LIST.some(p => p.id === provider.personalProvider) ? (provider.personalProvider as PersonalProviderId) : 'gemini';
   const activeMeta = PERSONAL_PROVIDER_LIST.find(p => p.id === activePid) || PERSONAL_PROVIDER_LIST[0];
-  const currentUrl = provider.baseUrlsByProvider?.[activePid] ?? (activePid === 'freellm' ? provider.localBaseUrl : activeMeta.defaultUrl);
+  const currentUrl = provider.baseUrlsByProvider?.[activePid] ?? activeMeta.defaultUrl;
   const keySaved = !!configuredMap[activePid];
 
   const loadPersonalStatus = useCallback(async () => {
@@ -64,6 +69,7 @@ export default function ProviderSettings({
   }, []);
 
   useEffect(() => {
+    void window.spark.localKeyStatus?.().then((st: any) => setLocalKeySaved(!!st?.configured)).catch(() => {});
     void loadPersonalStatus();
     void window.spark.sharedStatus().then((account: any) => {
       setSignedIn(!!account.signedIn);
@@ -71,31 +77,37 @@ export default function ProviderSettings({
     }).catch(() => {});
   }, [loadPersonalStatus]);
 
-  const switchPrimaryMode = (mode: 'personal' | 'shared') => {
+  // Switching only changes where the NEXT request goes. Conversations stay,
+  // model lists are cleared (never mixed) and the app re-tests the new route.
+  const switchMode = (next: 'local' | 'shared' | 'personal') => {
+    if (next === mode) return;
     setModels([]);
     setMetadata({});
     setResult('');
-    if (mode === 'personal') {
-      const m = provider.personalModel || provider.localModel || 'auto';
-      setProvider({
-        ...provider,
-        mode: 'personal',
-        name: 'Personal API Key',
-        personalProvider: activePid,
-        model: m,
-        selectedProvider: activePid,
-      });
+    setConnection('checking');
+    if (next === 'local') {
+      const m = provider.localModel || 'auto';
+      setProvider({ ...provider, mode: 'local', name: MODE_LABEL.local, baseUrl: provider.localBaseUrl || 'http://127.0.0.1:31415/v1', model: m, selectedProvider: 'freellm' });
+    } else if (next === 'personal') {
+      const m = provider.personalModel || 'auto';
+      setProvider({ ...provider, mode: 'personal', name: MODE_LABEL.personal, personalProvider: activePid, model: m, selectedProvider: activePid });
     } else {
       const m = provider.remoteModel || 'auto';
-      setProvider({
-        ...provider,
-        mode: 'shared',
-        name: 'Shared AI',
-        baseUrl: provider.remoteBaseUrl || 'https://spark-code-atiu.onrender.com',
-        model: m,
-        selectedProvider: m.includes(':') ? m.split(':')[0] : 'auto',
-      });
+      setProvider({ ...provider, mode: 'shared', name: MODE_LABEL.shared, baseUrl: provider.remoteBaseUrl || 'https://spark-code-atiu.onrender.com', model: m, selectedProvider: m.includes(':') ? m.split(':')[0] : 'auto' });
     }
+  };
+
+  const saveLocalKey = async () => {
+    try {
+      await window.spark.saveLocalKey(localKeyInput);
+      setLocalKeyInput(''); setShowLocalKey(false); setLocalKeySaved(true);
+      setResult('Local API key saved securely.');
+      await testConnection();
+    } catch (e: any) { setResult(e?.message || 'Could not save the key.'); }
+  };
+  const removeLocalKey = async () => {
+    try { await window.spark.removeLocalKey(); setLocalKeySaved(false); setResult('Local API key removed.'); await testConnection(); }
+    catch (e: any) { setResult(e?.message || 'Could not remove the key.'); }
   };
 
   const selectPersonalProvider = (id: PersonalProviderId) => {
@@ -119,12 +131,13 @@ export default function ProviderSettings({
     setProvider({
       ...provider,
       baseUrlsByProvider: { ...(provider.baseUrlsByProvider || {}), [activePid]: val },
-      ...(activePid === 'freellm' ? { localBaseUrl: val } : {}),
     });
   };
 
   const changeModel = (value: string) => {
-    if (isPersonal) {
+    if (isLocal) {
+      setProvider({ ...provider, model: value, localModel: value, selectedProvider: 'freellm' });
+    } else if (isPersonal) {
       setProvider({
         ...provider,
         model: value,
@@ -150,11 +163,13 @@ export default function ProviderSettings({
         setConnection(res.ok ? 'connected' : 'disconnected');
         setResult(res.message || '');
       } else {
+        // Let the just-edited settings reach disk before the main process reads them.
+        await new Promise(r => setTimeout(r, 450));
         const res = await window.spark.testProvider();
         setModels(res.models || []);
         setMetadata(res.metadata || {});
         setConnection(res.ok ? 'connected' : 'disconnected');
-        setResult(res.message || 'Could not connect to Shared AI.');
+        setResult(res.message || (isLocal ? 'Could not connect to the local AI server.' : 'Could not connect to Shared AI.'));
       }
     } catch (e: any) {
       setConnection('disconnected');
@@ -232,7 +247,7 @@ export default function ProviderSettings({
   };
 
   const statusText = connection === 'checking' ? 'Checking' : connection === 'connected' ? 'Connected' : 'Disconnected';
-  const modelChoices = isPersonal ? [...new Set(['auto', ...models, ...(provider.model && provider.model !== 'auto' ? [provider.model] : [])])] : ['auto', ...models];
+  const modelChoices = [...new Set(['auto', ...models, ...(provider.model && provider.model !== 'auto' ? [provider.model] : [])])];
 
   return (
     <div className="provider-card primary-ai-provider">
@@ -241,23 +256,62 @@ export default function ProviderSettings({
           <img className="logo-mini" src={sparkMark} alt="Spark Code" />
         </div>
         <div>
-          <h3>{isPersonal ? 'Personal API Key' : 'Shared AI'}</h3>
-          <p>{isPersonal ? `${activeMeta.label} · encrypted with OS safeStorage` : 'Spark Code managed backend · separate from personal keys'}</p>
+          <h3>{MODE_LABEL[mode]}</h3>
+          <p>{isPersonal ? `${activeMeta.label} · encrypted with OS safeStorage` : isLocal ? 'An AI server on this computer · requests never leave your machine' : 'Spark Code hosted backend · provider keys stay on the server'}</p>
         </div>
         <span className={`connection ${connection}`}><i />{statusText}</span>
       </div>
 
       <div className="mode-switch-row" role="tablist" aria-label="AI connection mode">
-        <button type="button" role="tab" aria-selected={isPersonal} className={`mode-switch-btn ${isPersonal ? 'active' : ''}`} onClick={() => switchPrimaryMode('personal')}>
-          <KeyRound size={13} /> Personal API Key
-        </button>
-        <button type="button" role="tab" aria-selected={!isPersonal} className={`mode-switch-btn ${!isPersonal ? 'active' : ''}`} onClick={() => switchPrimaryMode('shared')}>
-          <ShieldCheck size={13} /> Shared AI
-        </button>
+        {(['local', 'shared', 'personal'] as const).map(m => (
+          <button key={m} type="button" role="tab" aria-selected={mode === m} className={`mode-switch-btn ${mode === m ? 'active' : ''}`} onClick={() => switchMode(m)}>
+            {m === 'personal' ? <KeyRound size={13} /> : <ShieldCheck size={13} />} {MODE_LABEL[m]}
+          </button>
+        ))}
       </div>
 
       <div className="provider-form">
-        {isPersonal ? (
+        {isLocal ? (
+          <>
+            <div className="settings-grid">
+              <div>
+                <label>Local server URL</label>
+                <input className="text-field" value={provider.localBaseUrl || ''} spellCheck={false}
+                  onChange={e => setProvider({ ...provider, localBaseUrl: e.target.value, baseUrl: e.target.value })}
+                  placeholder="http://127.0.0.1:31415/v1" />
+                <div className="field-hint">FreeLLM default. Plain http:// is accepted for localhost only; any other host must use https://.</div>
+              </div>
+              <div>
+                <label>Model</label>
+                <select className="text-field" value={provider.model || 'auto'} onChange={e => changeModel(e.target.value)}>
+                  <option value="auto">Auto · Local server routing</option>
+                  {models.map(id => <option key={id} value={id}>{id}</option>)}
+                </select>
+                {connection === 'connected' && models.length === 0 && <div className="field-hint">The local server is reachable but reports no models.</div>}
+              </div>
+            </div>
+            <div className="settings-grid">
+              <div>
+                <label>API key (optional)</label>
+                <div className="key-field">
+                  <input type={showLocalKey ? 'text' : 'password'} autoComplete="new-password" spellCheck={false} value={localKeyInput}
+                    placeholder={localKeySaved ? 'Saved securely · enter a new key to replace' : 'Only if your local server requires one'}
+                    onChange={e => setLocalKeyInput(e.target.value)} />
+                  <button type="button" title={showLocalKey ? 'Hide key' : 'Show key'} onClick={() => setShowLocalKey(!showLocalKey)}>{showLocalKey ? <EyeOff size={16} /> : <Eye size={16} />}</button>
+                </div>
+                <div className="field-hint">Encrypted with Electron safeStorage; never exposed to the renderer or logs.</div>
+              </div>
+            </div>
+            <div className="settings-controls">
+              <button type="button" className="primary-btn" disabled={!localKeyInput.trim() || !secureStorage || testing} onClick={() => void saveLocalKey()}>{localKeySaved ? 'Save new key' : 'Save key'}</button>
+              <button type="button" className="secondary-btn" disabled={testing} onClick={() => void testConnection()}>
+                {testing ? <LoaderCircle className="spin" size={14} /> : <RefreshCw size={14} />} Test connection
+              </button>
+              {localKeySaved && <button type="button" className="danger-btn" disabled={testing} onClick={() => void removeLocalKey()}><Trash2 size={13} /> Remove key</button>}
+            </div>
+            {!secureStorage && <div className="provider-result">OS secure credential storage is unavailable; key saving is disabled.</div>}
+          </>
+        ) : isPersonal ? (
           <>
             <div className="settings-grid">
               <div>
@@ -275,7 +329,7 @@ export default function ProviderSettings({
                 <select className="text-field" value={provider.model || 'auto'} onChange={e => changeModel(e.target.value)}>
                   {modelChoices.map(id => (
                     <option key={id} value={id}>
-                      {id === 'auto' ? `Auto · ${activeMeta.label}` : id.replace(/^(gemini|groq|openai|freellm|openrouter|custom):/, '')}
+                      {id === 'auto' ? `Auto · ${activeMeta.label}` : id.replace(/^(gemini|groq|openai|openrouter|custom):/, '')}
                     </option>
                   ))}
                 </select>

@@ -9,11 +9,11 @@ const providers = ['gemini','nvidia','groq'];
 const guestTokens = new Map<string, { token:string; expiresAt:number; legacyNoAuth?:boolean }>();
 const legacyModelsCache = new Map<string, { models:string[]; metadata:Record<string,ModelMetadataEntry>; expiresAt:number }>();
 
-function url(raw:string, allowLoopback:boolean) {
+function url(raw:string, allowLoopback:boolean, shared = false) {
   let parsed:URL;
   try { parsed = new URL(raw); } catch { throw new Error('Enter a valid API URL.'); }
   const loopback = ['127.0.0.1','localhost','::1','[::1]'].includes(parsed.hostname);
-  if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.protocol !== 'https:' && !(allowLoopback && loopback && parsed.protocol === 'http:'))) throw new Error(allowLoopback ? 'FreeLLMAPI must use a loopback URL on this computer.' : 'The shared AI service must use HTTPS.');
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || (parsed.protocol !== 'https:' && !(allowLoopback && loopback && parsed.protocol === 'http:'))) throw new Error(shared ? 'The shared AI service must use HTTPS (plain HTTP is only allowed for localhost).' : 'FreeLLMAPI must use a loopback URL on this computer.');
   return parsed;
 }
 
@@ -26,7 +26,7 @@ function localBase(cfg:Config) {
 
 function sharedRoot(cfg:Config) {
   const raw = String(process.env.SPARK_CODE_API_URL || cfg.remoteBaseUrl || cfg.baseUrl || 'https://spark-code-atiu.onrender.com').trim();
-  const parsed = url(raw, false);
+  const parsed = url(raw, true, true);
   return parsed.toString().replace(/\/$/, '').replace(/\/v1$/i, '');
 }
 
@@ -51,7 +51,7 @@ async function parseModels(response:Response, local:boolean, hasKey:boolean) {
       metadata: item.metadata,
       contextLength: item.capabilities?.contextLength || item.metadata?.context_window || item.metadata?.inputTokenLimit || null,
     }])),
-    providers: Array.isArray(result.providers) ? result.providers : [],
+    providers: result.providers && typeof result.providers === 'object' ? result.providers : {},
   };
 }
 

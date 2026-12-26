@@ -4,16 +4,21 @@ This service keeps the FreeLLM credential on the server and exposes an OpenAI-co
 
 ## Required deployment environment
 
-Use Node.js 20 or later. Configure these two variables in the backend host's **private runtime environment settings**:
+Use Node.js 20 or later. Configure these in the backend host's **private runtime environment settings** (the service reads them from `process.env`; see `.env.example`):
 
-| Variable | Required value |
+| Variable | Purpose |
 | --- | --- |
-| `FREELLM_API_KEY` | The FreeLLM API key. Keep it in the backend host's secret store. |
-| `FREELLM_BASE_URL` | The provider's OpenAI-compatible base URL, including any required path such as `/v1`. |
+| `DATABASE_URL` | PostgreSQL connection string. **Without it `/health`, `/auth/guest` and `/v1/models` all return 503.** |
+| `GUEST_TOKEN_SECRET` | Random secret (32+ characters) used to sign guest sessions. |
+| `GEMINI_API_KEY`, `NVIDIA_NIM_API_KEY`, `GROQ_API_KEY` | Provider keys. Set at least one; a provider with no key reports `not_configured` and contributes no models. `NVIDIA_NIM_BASE_URL` is optional. |
 
-The service reads both values from its process environment. It never sends the FreeLLM key to the desktop. For local development only, copy `backend/.env.example` to `backend/.env`; the root `.gitignore` excludes that real-value file. The checked-in example contains empty credential values only.
+The earlier `FREELLM_API_KEY` / `FREELLM_BASE_URL` variables are **not read by this service**. FreeLLM is supported in the desktop as a personal/local provider (Settings, default `http://127.0.0.1:31415/v1`), not as a shared-backend provider.
+
+The service never sends provider keys to the desktop. For local development only, copy `backend/.env.example` to `backend/.env`; the root `.gitignore` excludes that real-value file.
 
 Set `NODE_ENV=production` on the production host. Let the host provide `PORT` when required; otherwise the service listens on port `8787`.
+
+The shared backend returns complete (non-streamed) chat responses. The desktop requests streaming only for plain chat without tools and falls back to a normal response when the server does not stream.
 
 ## Start commands
 

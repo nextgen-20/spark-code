@@ -1,3 +1,4 @@
+import sparkMark from '../../../assets/brand/spark-mark-64.png';
 import React, { useState } from 'react';
 import {
   Activity,
@@ -74,7 +75,6 @@ export default function TaskCard({
   return (
     <article className="task-card-shell" aria-label={`Task ${task.id}`}>
       <div className="message user">
-        <div className="message-avatar">S</div>
         <div className="message-body">
           <div className="message-name">You</div>
           <MessageContent content={task.prompt} />
@@ -82,10 +82,10 @@ export default function TaskCard({
       </div>
 
       <div className={`message assistant task-assistant ${isFailure ? 'is-failed' : ''}`}>
-        <div className="message-avatar">AI</div>
         <div className="message-body">
           <div className="message-name">
-            <span>Spark Code</span>
+            <img className="assistant-mark" src={sparkMark} alt="" />
+            <span>Spark</span>
             <span className={`task-status-pill ${task.status}`}>
               {isRunning ? <LoaderCircle size={11} className="spin" /> : task.status === 'completed' ? <Check size={11} /> : <AlertTriangle size={11} />}
               {STATUS_LABEL[task.status] || task.status}
