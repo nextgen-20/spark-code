@@ -1,5 +1,6 @@
 import sparkMark from '../../../assets/brand/spark-mark-64.png';
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
+import SparkThinking from './SparkThinking';
 import {
   Activity,
   AlertTriangle,
@@ -46,9 +47,9 @@ const STATUS_LABEL: Record<string, string> = {
   waiting_for_approval: 'Waiting for approval',
   verifying: 'Verifying',
   completed: 'Completed',
-  failed: 'Failed',
-  interrupted: 'Interrupted',
-  cancelled: 'Cancelled',
+  failed: 'Something needs attention',
+  interrupted: 'Stopped',
+  cancelled: 'Stopped',
 };
 
 export default function TaskCard({
@@ -70,6 +71,19 @@ export default function TaskCard({
   const [traceOpen, setTraceOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [logOpen, setLogOpen] = useState(false);
+  // A finished run fades its indicator out instead of snapping away.
+  const [fading, setFading] = useState(false);
+  const wasRunning = useRef(isRunning);
+  useEffect(() => {
+    if (wasRunning.current && !isRunning && task.status === 'completed') {
+      setFading(true);
+      const t = setTimeout(() => setFading(false), 1700);
+      wasRunning.current = isRunning;
+      return () => clearTimeout(t);
+    }
+    wasRunning.current = isRunning;
+  }, [isRunning, task.status]);
+  const previewing = !!activity?.previewing;
   // Quiet by default for small work; visible for large work or once real activity shows it is large.
   const kind = classifyMessage(task.prompt, { hasWorkspace: !!task.workspaceRoot }).kind;
   const escalated = !!activity && shouldEscalate({ ...activity, filesChanged: activity.filesChanged.length, elapsedMs: Date.now() - activity.startedAt });
@@ -94,7 +108,7 @@ export default function TaskCard({
           <div className="message-name">
             <img className="assistant-mark" src={sparkMark} alt="" />
             <span>Spark</span>
-            {task.status !== 'completed' && (
+            {task.status !== 'completed' && !isRunning && (
               <span className={`task-status-pill ${task.status}`}>
                 {isRunning ? <LoaderCircle size={11} className="spin" /> : <AlertTriangle size={11} />}
                 {STATUS_LABEL[task.status] || task.status}
@@ -125,18 +139,21 @@ export default function TaskCard({
             </div>
           )}
 
-          {isRunning && !visibleMode && (
-            <div className="working-state subtle" role="status">
-              <LoaderCircle size={12} className="spin" />
-              <span>{activity?.current || liveSteps?.[liveSteps.length - 1] || 'Working…'}</span>
+          {(isRunning || previewing) && !visibleMode && (
+            <div className="working-state subtle">
+              <SparkThinking title={activity?.title || 'Understanding your request'} />
             </div>
           )}
+          {!isRunning && !previewing && fading && !visibleMode && (
+            <div className="working-state subtle"><SparkThinking state="done" title="Done" /></div>
+          )}
 
-          {visibleMode && (isRunning || steps.length > 0 || (activity?.log.length || 0) > 0) && (
+          {visibleMode && (isRunning || previewing || steps.length > 0 || (activity?.log.length || 0) > 0) && (
             <div className="exec-panel" aria-label="Task progress">
               <div className="exec-head">
-                {isRunning ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
-                <strong>{isRunning ? (activity?.current || 'Working…') : 'Task steps'}</strong>
+                {(isRunning || previewing) ? <SparkThinking title={activity?.title || 'Understanding your request'} />
+                  : fading ? <SparkThinking state="done" title="Done" />
+                  : <><Check size={13} /><strong>Task steps</strong></>}
                 {isRunning && activity && <span className="exec-count">{activity.toolCalls} action{activity.toolCalls === 1 ? '' : 's'}</span>}
               </div>
               {steps.length > 0 && (

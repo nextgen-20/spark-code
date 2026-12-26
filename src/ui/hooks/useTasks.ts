@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { titleForEvent, isInvestigationPrompt, TITLE } from '../../../electron/core/process-title';
 import type { PermissionDecision, PermissionRequest, TaskEvent, TaskRecord } from '../../../electron/core/contracts';
 
 export type LiveActivity = {
   startedAt: number;
   current: string;
+  /** Truthful process title derived from the latest real event. */
+  title: string;
+  previewing: boolean;
   toolCalls: number;
   filesChanged: string[];
   installs: number;
@@ -11,7 +15,7 @@ export type LiveActivity = {
   verifying: boolean;
   log: string[];
 };
-const emptyActivity = (): LiveActivity => ({ startedAt: Date.now(), current: 'Starting', toolCalls: 0, filesChanged: [], installs: 0, devServer: false, verifying: false, log: [] });
+const emptyActivity = (): LiveActivity => ({ startedAt: Date.now(), current: 'Starting', title: TITLE.understanding, previewing: false, toolCalls: 0, filesChanged: [], installs: 0, devServer: false, verifying: false, log: [] });
 const INSTALL_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b|\bpip3?\s+install\b|\bcargo\s+add\b/i;
 const CHECK_RE = /\b(?:test|lint|build|tsc|typecheck|check|pytest|jest|vitest)\b/i;
 function describeTool(tool: string, args: any): string {
@@ -63,7 +67,16 @@ export function useTasks() {
 
   useEffect(() => {
     void refreshTasks();
+    const unsubAgent = window.spark.onAgentEvent?.((e: any) => {
+      if (!e?.chatId || (e.phase !== 'preview_started' && e.phase !== 'preview_finished')) return;
+      const on = e.phase === 'preview_started';
+      setActivityByChat(prev => ({ ...prev, [e.chatId]: { ...(prev[e.chatId] || emptyActivity()), previewing: on, title: on ? TITLE.preview : TITLE.done } }));
+    });
     const unsub = window.spark.onTaskEvent((event: TaskEvent) => {
+      const known = tasksRef.current.find(x => x.id === event.taskId);
+      const investigating = known ? isInvestigationPrompt(known.prompt) : false;
+      const implied = titleForEvent(event as any, { investigating });
+      if (implied) patchActivity(event.taskId, a => (a.title === implied ? a : { ...a, title: implied }));
       if (event.type === 'task.created') {
         const chatId = String(event.payload?.chatId || '');
         if (chatId) {
@@ -146,7 +159,7 @@ export function useTasks() {
         void refreshTasks();
       }
     });
-    return () => { unsub?.(); };
+    return () => { unsub?.(); unsubAgent?.(); };
   }, [refreshTasks, patchActivity]);
 
   const respondApproval = useCallback(async (decision: PermissionDecision) => {

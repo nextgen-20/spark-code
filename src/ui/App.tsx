@@ -37,7 +37,7 @@ import TerminalPanel from './components/TerminalPanel';
 import { modeOf, modelFitsMode } from './providers';
 import { useResizable } from './hooks/useResizable';
 import TaskCard from './components/TaskCard';
-import { classifyMessage, isDirectChat } from '../../electron/core/message-classifier';
+import SparkThinking from './components/SparkThinking';
 import WorkPanel, { type WorkTab } from './components/WorkPanel';
 import Approvals from './components/Approvals';
 import CommandPalette, { type PaletteAction } from './components/CommandPalette';
@@ -179,6 +179,7 @@ export default function App() {
   const [selectedDiffTaskId, setSelectedDiffTaskId] = useState<string | null>(null);
 
   const [directLive, setDirectLive] = useState<Record<string, string>>({});
+  const [directStopped, setDirectStopped] = useState<Record<string, boolean>>({});
   const { coreTasks, liveTextByChat, liveStepsByChat, activityByChat, runningChats, setRunningChats, approvals, respondApproval, refreshTasks } = useTasks();
   const chat = chats.find(c => c.id === activeChat);
   const effectiveProjectId = chat ? (chat.projectId || null) : (activeProject || null);
@@ -481,14 +482,24 @@ export default function App() {
 
     patchChat(targetId, c => ({ ...c, title: nextTitle, messages: nextUserMessages, updatedAt: now() }));
 
-    const klass = classifyMessage(userText, { hasWorkspace: !!targetProj?.path });
-    if (isDirectChat(klass)) {
+    // Decide the path for THIS turn from meaning, recent turns and whether a project is open.
+    let decision: { route: string; reason?: string } = { route: 'chat' };
+    try {
+      decision = await window.spark.routeMessage({
+        message: userText,
+        hasWorkspace: !!targetProj?.path,
+        recent: baseMessages.slice(-6).map(m => ({ role: m.role, content: m.content, task: m.role === 'assistant' && !m.direct })),
+        model: target.model || provider.model,
+      });
+    } catch { /* routing failed: stay in plain chat, which can never edit files */ }
+    if (decision.route === 'chat' || decision.route === 'clarify') {
       // Instant conversation: no task, no tools, no terminal. Streams straight from the saved route.
       setDirectLive(prev => ({ ...prev, [targetId]: '' }));
+      setDirectStopped(prev => ({ ...prev, [targetId]: false }));
       patchChat(targetId, c => ({ ...c, messages: c.messages.map((m, i) => (i === c.messages.length - 1 && m.role === 'user' ? { ...m, direct: true, at: now() } : m)) }));
       try {
         const history = nextUserMessages.map(m => ({ role: m.role, content: m.content }));
-        const r = await window.spark.chatDirect({ chatId: targetId, userMessage: userText, history: history.slice(0, -1).slice(-12), model: target.model || provider.model });
+        const r = await window.spark.chatDirect({ chatId: targetId, userMessage: userText, history: history.slice(0, -1).slice(-12), model: target.model || provider.model, clarify: decision.route === 'clarify' });
         const text = r.ok ? r.answer : (r.answer ? `${r.answer}\n\n(Stopped.)` : (r.interrupted ? 'Stopped.' : `I couldn't get a reply: ${r.error || 'unknown error'}`));
         patchChat(targetId, c => ({ ...c, messages: [...c.messages, { role: 'assistant', content: text, direct: true, at: now(), interrupted: !r.ok }], updatedAt: now() }));
       } catch (e: any) {
@@ -512,6 +523,7 @@ export default function App() {
           : userText,
         history: history.slice(0, -1),
         model: target.model || provider.model,
+        readOnly: decision.route === 'investigate',
       });
       await refreshTasks();
       // A build request with no folder open gets a managed project; attach it to this chat.
@@ -798,7 +810,8 @@ export default function App() {
         {m.role === 'assistant' && (
           <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span></div>
         )}
-        {m.content ? <MessageContent content={m.content} /> : <div className="working-state subtle" role="status"><LoaderCircle size={12} className="spin" /><span>Thinking…</span></div>}
+        {m.live && <div className="working-state subtle">{directStopped[chat!.id] ? <SparkThinking state="stopped" title="Stopped" /> : <SparkThinking title={m.content ? undefined : 'Thinking'} />}</div>}
+        {m.content ? <MessageContent content={m.content} /> : null}
       </div>
     </div>
   );
@@ -1168,7 +1181,7 @@ export default function App() {
                       selectableModels={selectableModels}
                       onSelectModel={chooseProviderModel}
                       onSend={() => void sendPrompt()}
-                      onStop={() => { if (chat) void window.spark.stopAgent(chat.id); }}
+                      onStop={() => { if (chat) { setDirectStopped(prev => ({ ...prev, [chat.id]: true })); void window.spark.stopAgent(chat.id); } }}
                       onAttachWorkspace={() => void addProject()}
                       onNewProject={() => setNewProjectOpen(true)}
                       onDetachWorkspace={detachWorkspace}

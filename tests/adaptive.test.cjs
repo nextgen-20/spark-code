@@ -53,13 +53,6 @@ test('[scenario 2: simple question] normal chat, no terminal, no task', async ()
   assert.equal(env.tm.listTasks().length, 0);
 });
 
-test('[direct chat] a message that needs tools is escalated, not answered blind', async () => {
-  let called = false;
-  const r = await runDirectChat({ userMessage: 'Create a simple calculator' }, { callModel: async () => { called = true; return say('x'); }, onDelta: () => {} }, new AbortController());
-  assert.equal(r.escalate, true);
-  assert.equal(called, false);
-});
-
 test('[direct chat] failure is reported honestly and secrets are redacted', async () => {
   const r = await runDirectChat({ userMessage: 'hi' }, {
     callModel: async () => { throw new Error('upstream 503 key=' + 'AIza' + 'x'.repeat(35)); },

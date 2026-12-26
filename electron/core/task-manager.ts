@@ -8,7 +8,7 @@ import type { TaskStore } from './task-store';
 import type { WorkspaceManager } from './workspace-manager';
 import type { ApprovalManager } from './approval-manager';
 import type { ChangeManager } from '../change-manager';
-import { analyzeRequest, buildSystemPrompt, selectToolsForBrain, type RoutingTier } from '../agent-brain';
+import { analyzeRequest, buildSystemPrompt, restrictToReadOnly, selectToolsForBrain, type RoutingTier } from '../agent-brain';
 import { assessCommandRisk, resolveCapabilities, type CapabilitySet } from '../permissions';
 import { inspectGitState } from '../project-intel';
 import { runVerification } from './verification-engine';
@@ -59,6 +59,8 @@ export type StartTaskInput = {
   model: string;
   provider?: string;
   trusted?: boolean;
+  /** Investigate and explain only: no file edits, no commands. */
+  readOnly?: boolean;
 };
 
 export class TaskManager {
@@ -231,7 +233,8 @@ export class TaskManager {
 
     try {
       this.bus.publish(taskId, 'task.started', { model: task.selectedModel });
-      const plan = analyzeRequest(input.prompt, hasWorkspace);
+      const basePlan = analyzeRequest(input.prompt, hasWorkspace);
+      const plan = input.readOnly && hasWorkspace ? restrictToReadOnly(basePlan) : basePlan;
       if (!hasWorkspace && plan.capabilities.needsWorkspace) {
         task.needsWorkspace = true;
         task.interrupted = true;

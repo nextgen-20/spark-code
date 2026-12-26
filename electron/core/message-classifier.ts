@@ -12,7 +12,7 @@
 
 export type MessageClass = 'conversational' | 'informational' | 'small_task' | 'complex_task';
 
-export type Classification = { kind: MessageClass; reason: string };
+export type Classification = { kind: MessageClass; reason: string; confidence: number };
 
 const SMALL_TALK_RE = /^(?:hi+|hello+|hey+|hiya|yo|sup|howdy|good\s+(?:morning|afternoon|evening|night)|thanks?(?:\s+a\s+lot|\s+so\s+much)?|thank\s+you(?:\s+so\s+much)?|thx|ty|cheers|ok(?:ay)?|cool|nice|great|awesome|perfect|got\s+it|sounds\s+good|bye|goodbye|see\s+you|lol|haha|how\s+are\s+you|how'?s\s+it\s+going|what'?s\s+up|who\s+are\s+you|what\s+can\s+you\s+do|are\s+you\s+there)(?:\s+(?:spark|there|again|buddy|friend))?\s*[!.?]*$/i;
 const COMPLEX_RE = /\b(?:refactor|migrate|rewrite|re-?architect|restructure|overhaul|from\s+scratch|end[-\s]to[-\s]end|full(?:y)?[-\s]?(?:featured|stack|app|application)|entire|whole\s+(?:app|project|codebase|repo)|across\s+(?:the\s+)?(?:project|codebase|files|repo)|multiple\s+files|several\s+files|authentication|dashboard|e-?commerce|backend\s+and\s+frontend|frontend\s+and\s+backend|set\s*up\s+(?:ci|tests?|testing|docker|database))\b/i;
@@ -23,10 +23,10 @@ const QUESTION_START_RE = /^(?:what|why|how|when|where|which|who|can|could|does|
 
 export function classifyMessage(message: string, opts: { hasWorkspace: boolean }): Classification {
   const text = String(message || '').trim();
-  if (!text) return { kind: 'conversational', reason: 'empty message' };
+  if (!text) return { kind: 'conversational', reason: 'empty message', confidence: 0.9 };
 
   if (text.length <= 60 && SMALL_TALK_RE.test(text)) {
-    return { kind: 'conversational', reason: 'greeting or small talk' };
+    return { kind: 'conversational', reason: 'greeting or small talk', confidence: 0.95 };
   }
 
   const wantsBuild = BUILD_RE.test(text);
@@ -36,28 +36,28 @@ export function classifyMessage(message: string, opts: { hasWorkspace: boolean }
   if (wantsBuild || COMPLEX_RE.test(text) || text.length > 400) {
     // "Explain how to build a todo app" is a question, not a build request.
     if (!(QUESTION_START_RE.test(text) && !refsWorkspace && !/\b(?:for\s+me|please)\b/i.test(text) && /\b(?:explain|how|what|why|difference|compare|describe)\b/i.test(text.slice(0, 20)))) {
-      return { kind: 'complex_task', reason: wantsBuild ? 'asks to build something' : 'multi-step or large change' };
+      return { kind: 'complex_task', reason: wantsBuild ? 'asks to build something' : 'multi-step or large change', confidence: wantsBuild ? 0.9 : 0.8 };
     }
   }
 
   if (opts.hasWorkspace && (refsWorkspace || action) && !(QUESTION_START_RE.test(text) && !refsWorkspace)) {
     // A question about "this file" still needs the tools to read it, but it is quick and read-only.
-    return { kind: 'small_task', reason: action ? 'focused change in the project' : 'question about the project' };
+    return { kind: 'small_task', reason: action ? 'focused change in the project' : 'question about the project', confidence: action ? 0.75 : 0.6 };
   }
 
   if (!opts.hasWorkspace && refsWorkspace && action && !QUESTION_START_RE.test(text)) {
     // Wants project work but nothing is open: let the engine ask for a workspace.
-    return { kind: 'small_task', reason: 'project change with no folder open' };
+    return { kind: 'small_task', reason: 'project change with no folder open', confidence: 0.6 };
   }
 
   if (QUESTION_START_RE.test(text) || text.endsWith('?')) {
-    return { kind: 'informational', reason: 'general question' };
+    return { kind: 'informational', reason: 'general question', confidence: 0.8 };
   }
 
   // Unknown phrasing. With a project open, prefer the agent (it can look at the code); otherwise just talk.
   return opts.hasWorkspace
-    ? { kind: 'small_task', reason: 'unclear request in a project' }
-    : { kind: 'informational', reason: 'no project open, answering directly' };
+    ? { kind: 'small_task', reason: 'unclear request in a project', confidence: 0.35 }
+    : { kind: 'informational', reason: 'no project open, answering directly', confidence: 0.5 };
 }
 
 /** True when the message should bypass the agent engine entirely. */

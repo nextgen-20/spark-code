@@ -473,3 +473,34 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 .exec-steps li.current { color: inherit; }
 .exec-files { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted, #9a9a9a); }
 .exec-log { max-height: 180px; overflow: auto; font-size: 11px; margin: 0; padding: 8px; border-radius: 6px; background: rgba(0,0,0,.25); white-space: pre-wrap; }
+
+/* SPARK thinking indicator: the existing S mark, a soft orange glow, no spinner */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+.spark-think { display: inline-flex; align-items: center; gap: 8px; font-size: 12.5px; color: var(--muted, #a3a3a3); min-height: 22px; }
+.spark-think-mark { position: relative; width: var(--st-size, 18px); height: var(--st-size, 18px); flex: none; display: grid; place-items: center; }
+.spark-think-mark::before, .spark-think-mark::after { content: ''; position: absolute; inset: -6px; border-radius: 50%; pointer-events: none; }
+.spark-think-mark::before { background: radial-gradient(circle, rgba(255,122,26,.55) 0%, rgba(255,122,26,.18) 45%, transparent 70%); opacity: .35; }
+.spark-think-mark::after { inset: -2px; border: 1px solid rgba(255,138,43,.35); opacity: 0; }
+.spark-think-mark img { position: relative; width: 100%; height: 100%; object-fit: contain; filter: drop-shadow(0 0 3px rgba(255,122,26,.55)); }
+.spark-think-title { animation: st-title-in .28s ease both; background: linear-gradient(90deg, var(--muted, #a3a3a3) 0%, #ffb27a 45%, var(--muted, #a3a3a3) 90%); background-size: 220% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; }
+.spark-think.is-active .spark-think-mark::before { animation: st-glow 2.6s ease-in-out infinite; }
+.spark-think.is-active .spark-think-mark::after { animation: st-ring 3.6s ease-out infinite; }
+.spark-think.is-active .spark-think-mark img { animation: st-breathe 2.6s ease-in-out infinite; }
+.spark-think.is-active .spark-think-title { animation: st-title-in .28s ease both, st-shimmer 3.2s linear infinite; }
+.spark-think.is-done { animation: st-exit 1.6s ease forwards; pointer-events: none; }
+.spark-think.is-done .spark-think-title, .spark-think.is-failed .spark-think-title, .spark-think.is-stopped .spark-think-title { background: none; color: var(--muted, #a3a3a3); -webkit-text-fill-color: currentColor; animation: none; }
+.spark-think.is-failed .spark-think-title { color: #ff9b6b; }
+.spark-think.is-failed .spark-think-mark::before, .spark-think.is-stopped .spark-think-mark::before { opacity: .12; }
+.spark-think.is-failed .spark-think-mark img, .spark-think.is-stopped .spark-think-mark img { filter: grayscale(.6) opacity(.75); }
+@keyframes st-glow { 0%,100% { opacity: .28; transform: scale(.9); } 50% { opacity: .85; transform: scale(1.25); } }
+@keyframes st-ring { 0% { opacity: 0; transform: scale(.8); } 25% { opacity: .55; } 100% { opacity: 0; transform: scale(1.9); } }
+@keyframes st-breathe { 0%,100% { transform: scale(1); } 50% { transform: scale(1.07); } }
+@keyframes st-shimmer { from { background-position: 100% 0; } to { background-position: -120% 0; } }
+@keyframes st-title-in { from { opacity: 0; transform: translateY(2px); } to { opacity: 1; transform: none; } }
+@keyframes st-exit { 0%, 55% { opacity: 1; } 100% { opacity: 0; transform: scale(.96); } }
+@media (prefers-reduced-motion: reduce) {
+  .spark-think *, .spark-think { animation: none !important; transition: none !important; }
+  .spark-think.is-active .spark-think-title { background: none; color: var(--muted, #a3a3a3); -webkit-text-fill-color: currentColor; }
+  .spark-think.is-active .spark-think-mark::before { opacity: .6; }
+  .spark-think.is-done { opacity: 0; }
+}

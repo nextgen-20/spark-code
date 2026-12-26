@@ -180,6 +180,17 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
   };
 }
 
+/** Investigation without edits: keep what the plan reads, drop writing and the terminal. */
+export function restrictToReadOnly(plan: AgentBrainPlan): AgentBrainPlan {
+  return {
+    ...plan,
+    intent: plan.intent === 'conversation' || plan.intent === 'coding_knowledge' ? plan.intent : 'exploration',
+    capabilities: { ...plan.capabilities, needsWorkspace: true, readFiles: true, writeFiles: false, terminal: false },
+    riskLevel: 'read_only',
+    maxRounds: Math.min(Math.max(plan.maxRounds, 6), 10),
+  };
+}
+
 export function selectToolsForBrain<T extends { function?: { name?: string } }>(
   plan: AgentBrainPlan,
   allDefinitions: T[],

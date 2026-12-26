@@ -18,6 +18,7 @@ import { DirectorService, defaultDirectorConfig } from './core/director-service'
 import { normalizeMode, sameRouteFallbacks } from './core/connection-manager';
 import { routeChat, testActiveConnection } from './core/chat-router';
 import { runDirectChat } from './core/direct-chat';
+import { decideRoute } from './core/router';
 import { runCommand as runSafeCommand, killTree, redactSecrets } from './core/command-runner';
 import { createToolExecutor, TOOL_DEFINITIONS } from './core/agent-tools';
 import { createManagedWorkspace, prepareWorkspace } from './core/managed-workspace';
@@ -152,6 +153,7 @@ ipcMain.handle('github:branches',async(_,repo:string)=>githubBranches(repo));
 ipcMain.handle('github:clone',async(_,repo:string)=>cloneGitHubRepo(repo));
 ipcMain.handle('agent:run',async(_,input)=>agentRun(input));
 ipcMain.handle('chat:direct',async(_,input)=>directChat(input));
+ipcMain.handle('route:decide',async(_,input)=>routeDecision(input));
 ipcMain.handle('agent:stop',(_,chatId:string)=>{const active=taskManager.listTasks(String(chatId||'')).find(t=>!['completed','failed','interrupted','cancelled'].includes(t.status));if(active&&taskManager.cancelTask(active.id))return true;const run=activeRuns.get(String(chatId||''));if(!run)return false;run.controller.abort();for(const p of run.processes){try{p.kill();}catch{}}return true;});
 ipcMain.handle('tasks:list',(_,chatId?:string)=>taskManager.listTasks(chatId));
 ipcMain.handle('tasks:get',(_,taskId:string)=>taskManager.getTask(taskId));
@@ -323,12 +325,20 @@ ipcMain.handle('preview:ensure', async (_, root: string, chatId: string) => ensu
 
 
 // Instant conversation: no task record, no tools, no workspace (see core/direct-chat.ts).
-async function directChat({ chatId, userMessage, history, model }: any) {
+async function routeDecision({ message, hasWorkspace, recent, model }: any) {
+  const ctx = { hasWorkspace: !!hasWorkspace, recent: (Array.isArray(recent) ? recent : []).slice(-6).map((m: any) => ({ role: String(m.role), content: String(m.content || '').slice(0, 400), task: !!m.task })) };
+  // Rules answer instantly. Only an unsure message costs one tiny, tool-less model call (capped at 6s).
+  return decideRoute(String(message || ''), ctx, async (msgs, signal) => {
+    const r = await callFreeLLM(msgs as any, false, model && model !== 'auto' ? String(model) : undefined, 'fast', signal);
+    return String(r?.choices?.[0]?.message?.content || '');
+  }, AbortSignal.timeout(6000));
+}
+async function directChat({ chatId, userMessage, history, model, clarify }: any) {
   const id = String(chatId || '');
   const controller = new AbortController();
   activeRuns.set(id, { controller, processes: new Set() });
   try {
-    return await runDirectChat({ userMessage, history }, {
+    return await runDirectChat({ userMessage, history, clarify: clarify === true }, {
       callModel: (messages, signal, onDelta) => callFreeLLM(messages, false, model && model !== 'auto' ? String(model) : undefined, 'fast', signal, onDelta),
       onDelta: d => send('chat:delta', { chatId: id, text: d }),
       redact: redactSecrets,
@@ -337,7 +347,7 @@ async function directChat({ chatId, userMessage, history, model }: any) {
     activeRuns.delete(id);
   }
 }
-async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true }: any) {
+async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true, readOnly = false }: any) {
   let project: { id: string; name: string; path: string } | null = null;
   // Build request with no folder open: create a managed project folder and work inside it.
   const prepared = await prepareWorkspace({ root, prompt: String(userMessage || ''), baseDir: path.join(app.getPath('documents'), 'Spark Code Projects') }, wantsToBuild);
@@ -353,11 +363,14 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
     history: Array.isArray(history) ? history : [],
     model: String(model || 'auto'),
     trusted: trusted !== false,
+    readOnly: readOnly === true,
   });
   let preview: PreviewOutcome | null = null;
   if (root && task.status === 'completed' && task.changes.length) {
+    send('agent:event', { chatId, phase: 'preview_started' });
     preview = await ensurePreview(String(root), String(chatId || '')).catch((e: any) => ({ ok: false, kind: 'none' as const, message: String(e?.message || e) }));
   }
+  if (preview || (root && task.status === 'completed' && task.changes.length)) send('agent:event', { chatId, phase: 'preview_finished' });
   const previewUrl = preview?.url || [...tasks.values()].reverse().find(t => t.chatId === chatId && t.previewUrl)?.previewUrl;
   return {
     taskId: task.id,
