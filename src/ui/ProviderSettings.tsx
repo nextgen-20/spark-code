@@ -156,21 +156,14 @@ export default function ProviderSettings({
     setConnection('checking');
     setResult('');
     try {
-      if (isPersonal) {
-        const res = await window.spark.testPersonalProvider(activePid, currentUrl || undefined);
-        setModels(res.models || []);
-        setDiscoverySupported(res.discoverySupported !== false);
-        setConnection(res.ok ? 'connected' : 'disconnected');
-        setResult(res.message || '');
-      } else {
-        // Let the just-edited settings reach disk before the main process reads them.
-        await new Promise(r => setTimeout(r, 450));
-        const res = await window.spark.testProvider();
-        setModels(res.models || []);
-        setMetadata(res.metadata || {});
-        setConnection(res.ok ? 'connected' : 'disconnected');
-        setResult(res.message || (isLocal ? 'Could not connect to the local AI server.' : 'Could not connect to Shared AI.'));
-      }
+      // Let just-edited settings reach disk, then test the SAVED mode: the same configuration chat uses.
+      await new Promise(r => setTimeout(r, 450));
+      const res = await window.spark.testProvider();
+      setModels(res.models || []);
+      setMetadata(res.metadata || {});
+      setDiscoverySupported(res.discoverySupported !== false);
+      setConnection(res.ok ? 'connected' : 'disconnected');
+      setResult(res.message || (res.ok ? 'Connected.' : 'Could not connect.'));
     } catch (e: any) {
       setConnection('disconnected');
       setResult(e?.message || 'Connection test failed.');

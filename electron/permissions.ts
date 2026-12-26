@@ -92,11 +92,17 @@ export function isBinaryOrGeneratedPath(rel: string): boolean {
 const HIGH_RISK_CMD_RE = /(?:rm\s+-rf|git\s+reset\s+--hard|git\s+clean|git\s+push\s+.*--force|format\s+[a-z]:|diskpart|del\s+\/s|rmdir\s+\/s|remove-item\s+.*-recurse|reg\s+(?:add|delete)|runas\b|sudo\b|credentials\.enc|APPDATA|safeStorage|credential)/i;
 const SAFE_DEV_CMD_RE = /^\s*(?:npm|npx|node|tsc|vite|vitest|jest|pytest|python|cargo|go|git\s+(?:status|diff|log|branch|show))\b/i;
 
+import { isInstallCommand } from './core/command-runner';
+
 export function assessCommandRisk(command: string, workspaceTrusted: boolean): { allowed: boolean; reason?: string } {
   const cmd = String(command || '').trim();
   if (!cmd) return { allowed: false, reason: 'Empty command.' };
   if (HIGH_RISK_CMD_RE.test(cmd)) {
     return { allowed: false, reason: 'Blocked high-risk command: requires explicit user confirmation in Terminal.' };
+  }
+  // Installing packages runs third-party code, so it always needs the user's approval.
+  if (isInstallCommand(cmd)) {
+    return { allowed: false, reason: 'This installs packages from the internet. Approve it to let Spark continue.' };
   }
   if (!workspaceTrusted && !SAFE_DEV_CMD_RE.test(cmd)) {
     return { allowed: false, reason: 'Untrusted workspace: only standard build/test/git-read commands run automatically.' };

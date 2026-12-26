@@ -42,6 +42,12 @@ const ARCHITECTURE_RE = /\b(?:architecture|design\s+pattern|multi-step|across\s+
 
 const WORKSPACE_EXEC_RE = /\b(?:in\s+(?:this|my)\s+(?:project|workspace|folder|repo)|create\s+(?:the\s+)?files|edit\s+(?:the\s+)?file|modify\s+(?:the\s+)?file|write\s+to\s+disk|read\s+(?:the\s+)?file)\b/i;
 
+const BUILD_RE = /\b(?:create|build|make|generate|develop|write|code|set\s*up|start)\b[^.?!]{0,60}\b(?:app|application|website|web\s*site|web\s*page|page|site|game|calculator|tool|script|api|server|dashboard|landing|project|program|bot|extension|component|todo|clock|timer|portfolio)\b/i;
+/** True when the user is asking Spark to make something, so it needs somewhere to build it. */
+export function wantsToBuild(userMessage: string): boolean {
+  return BUILD_RE.test(String(userMessage || ''));
+}
+
 export function analyzeRequest(userMessage: string, hasWorkspace: boolean): AgentBrainPlan {
   const text = String(userMessage || '').trim();
 
@@ -55,7 +61,7 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
         maxRounds: 1,
       };
     }
-    const asksForWorkspaceOps = EXPLORE_RE.test(text) || DESTRUCTIVE_RE.test(text) || WORKSPACE_EXEC_RE.test(text);
+    const asksForWorkspaceOps = EXPLORE_RE.test(text) || DESTRUCTIVE_RE.test(text) || WORKSPACE_EXEC_RE.test(text) || wantsToBuild(text);
     return {
       intent: asksForWorkspaceOps ? 'exploration' : 'coding_knowledge',
       capabilities: { needsWorkspace: asksForWorkspaceOps, readFiles: false, writeFiles: false, terminal: false, github: GITHUB_RE.test(text) },
@@ -98,10 +104,10 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
   if (DESTRUCTIVE_RE.test(text)) {
     return {
       intent: 'refactoring',
-      capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: TERMINAL_RE.test(text), github: false },
+      capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: true, github: false },
       riskLevel: 'destructive',
       routingTier: 'reasoning',
-      maxRounds: 6,
+      maxRounds: 30,
     };
   }
 
@@ -111,17 +117,17 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
       capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: true, github: false },
       riskLevel: 'reversible_change',
       routingTier: ARCHITECTURE_RE.test(text) ? 'reasoning' : 'coding',
-      maxRounds: 8,
+      maxRounds: 30,
     };
   }
 
   if (REFACTOR_RE.test(text)) {
     return {
       intent: 'refactoring',
-      capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: TERMINAL_RE.test(text), github: false },
+      capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: true, github: false },
       riskLevel: 'reversible_change',
       routingTier: ARCHITECTURE_RE.test(text) ? 'reasoning' : 'coding',
-      maxRounds: 8,
+      maxRounds: 30,
     };
   }
 
@@ -151,7 +157,7 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
       capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: true, github: false },
       riskLevel: 'reversible_change',
       routingTier: ARCHITECTURE_RE.test(text) ? 'reasoning' : 'coding',
-      maxRounds: 8,
+      maxRounds: 30,
     };
   }
 
@@ -170,7 +176,7 @@ export function analyzeRequest(userMessage: string, hasWorkspace: boolean): Agen
     capabilities: { needsWorkspace: true, readFiles: true, writeFiles: true, terminal: true, github: false },
     riskLevel: 'reversible_change',
     routingTier: 'coding',
-    maxRounds: 8,
+    maxRounds: 30,
   };
 }
 
@@ -189,6 +195,7 @@ export function selectToolsForBrain<T extends { function?: { name?: string } }>(
   }
   if (plan.capabilities.writeFiles) {
     allowed.add('write_file');
+    allowed.add('edit_file');
   }
   if (plan.capabilities.terminal) {
     allowed.add('run_command');
@@ -203,10 +210,20 @@ export function buildSystemPrompt(plan: AgentBrainPlan, root: string, hasWorkspa
     return 'You are Spark Code, a developer coding assistant. No workspace folder is currently selected. Answer questions, explain concepts, and provide code examples directly. If the user asks to inspect, create, edit, or delete files on disk or run terminal commands in a project, clearly ask them to select a workspace folder from the composer first.';
   }
   const safety = plan.riskLevel === 'destructive'
-    ? 'This request may involve removing or replacing existing code. Inspect the exact scope first, confirm what is affected, and never delete unrelated files.'
-    : 'Make minimal, targeted changes following existing project conventions and dependencies.';
-  const verify = plan.capabilities.terminal
-    ? 'After meaningful code changes, run the appropriate verification (TypeScript check, build, or relevant tests) without running unnecessary heavy suites for tiny edits.'
-    : '';
-  return `You are Spark Code, a coding agent. Workspace: ${root}. Intent: ${plan.intent}. Use tools to inspect relevant files before editing. Never seek, request, print, or attempt to access provider credentials, app secrets, browser data, or files outside this workspace. ${safety} ${verify} Use only workspace-relative paths. Max ${plan.maxRounds} tool rounds.`.trim();
+    ? 'This request may remove or replace existing code. Check exactly what is affected first and never delete unrelated files.'
+    : 'Make minimal, targeted changes that follow the project\'s existing conventions and dependencies.';
+  const canAct = plan.capabilities.writeFiles || plan.capabilities.terminal;
+  const act = canAct ? `
+How you work:
+- Understand first: list the files and read the relevant ones before changing anything.
+- Do the work yourself with your tools. Never tell the user to run a command or paste code into a file when you can do it. Create and edit files, install, build and test yourself.
+- Change an existing file with edit_file (small exact replacements). Use write_file only for new files.
+- A new project needs a runnable entry point (for a web page, an index.html that works when opened). Keep it simple and working before adding extras.
+- After changing code, run the project's own check (build or tests). For a plain HTML/JS page with no build, re-read the files and confirm they are consistent. If a check fails, read the real error, fix it and run it again.
+- Do not start a dev server with run_command (it never exits). Spark starts the live preview itself when you finish.
+- Report only what tool results show. If a command failed, say so and say why. Never claim success without a successful result.
+- Ask the user to do something only when it needs their own device, accounts or credentials, and say why.` : '';
+  return `You are Spark Code, a coding agent working in the user's project at ${root}. ${safety}${act}
+- Never seek, print or use API keys, app secrets, browser data or files outside this project.
+Style: write like a helpful colleague. Plain, short sentences. Do not announce yourself, do not restate the request, and do not narrate each tool call. When you finish, say what you changed, what you checked and the result, and anything that needs attention.`;
 }

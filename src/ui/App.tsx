@@ -37,6 +37,7 @@ import TerminalPanel from './components/TerminalPanel';
 import { modeOf, modelFitsMode } from './providers';
 import { useResizable } from './hooks/useResizable';
 import TaskCard from './components/TaskCard';
+import { classifyMessage, isDirectChat } from '../../electron/core/message-classifier';
 import WorkPanel, { type WorkTab } from './components/WorkPanel';
 import Approvals from './components/Approvals';
 import CommandPalette, { type PaletteAction } from './components/CommandPalette';
@@ -50,7 +51,7 @@ type Chat = {
   projectId?: string | null;
   title: string;
   model: string;
-  messages: { role: 'user' | 'assistant'; content: string; steps?: string[]; interrupted?: boolean; changes?: string[]; diffs?: FileChangeRecord[] }[];
+  messages: { role: 'user' | 'assistant'; content: string; direct?: boolean; at?: string; steps?: string[]; interrupted?: boolean; changes?: string[]; diffs?: FileChangeRecord[] }[];
   updatedAt: string;
 };
 type Task = { id: string; command: string; status: string; stdout: string; stderr: string; exitCode: number | null; processId: number | null; cwd: string; previewUrl?: string };
@@ -177,7 +178,8 @@ export default function App() {
   const [newProjectName, setNewProjectName] = useState('');
   const [selectedDiffTaskId, setSelectedDiffTaskId] = useState<string | null>(null);
 
-  const { coreTasks, liveTextByChat, liveStepsByChat, runningChats, setRunningChats, approvals, respondApproval, refreshTasks } = useTasks();
+  const [directLive, setDirectLive] = useState<Record<string, string>>({});
+  const { coreTasks, liveTextByChat, liveStepsByChat, activityByChat, runningChats, setRunningChats, approvals, respondApproval, refreshTasks } = useTasks();
   const chat = chats.find(c => c.id === activeChat);
   const effectiveProjectId = chat ? (chat.projectId || null) : (activeProject || null);
   const project = effectiveProjectId ? projects.find(p => p.id === effectiveProjectId) : undefined;
@@ -228,6 +230,9 @@ export default function App() {
       if (Array.isArray(dRuns)) setDirectorRuns(dRuns);
     })();
     window.spark.onTask((t: Task) => setTasks(old => [t, ...old.filter(x => x.id !== t.id)]));
+    window.spark.onChatDelta?.((e: any) => {
+      if (e?.chatId && typeof e.text === 'string') setDirectLive(prev => ({ ...prev, [e.chatId]: (prev[e.chatId] || '') + e.text }));
+    });
     window.spark.onAgentEvent((e: any) => {
       if (e.previewUrl) setPreviewUrl(e.previewUrl);
       if (typeof e.text === 'string' && (e.text.startsWith('Fallback:') || e.text.startsWith('Switched to fallback'))) {
@@ -263,14 +268,8 @@ export default function App() {
     setProviderResult('');
     const timer = window.setTimeout(() => saveTimerRef.current.finally(() => {
       if (!alive) return;
-      // Own-key mode tests the chosen personal provider; Local and Shared go
-      // through the connection manager in the main process (real /v1/models).
-      const own = provider.mode === 'personal';
-      const pid = (provider as any).personalProvider || 'gemini';
-      const url = (provider as any).baseUrlsByProvider?.[pid];
-      const promise = own && window.spark.testPersonalProvider
-        ? window.spark.testPersonalProvider(pid, url)
-        : window.spark.testProvider();
+      // The main process tests the SAVED active mode, i.e. exactly what a chat request will use.
+      const promise = window.spark.testProvider();
       promise.then((r: any) => {
         if (!alive) return;
         setProviderModels(r.models || []);
@@ -362,6 +361,7 @@ export default function App() {
 
   const detachWorkspace = () => {
     if (!confirmWorkspaceChangeIfBusy()) return;
+    if (project?.path) void window.spark.stopPreview?.(project.path);
     setActiveProject('');
     setWorkPanelTab(null);
     setWorkspaceMenuOpen(false);
@@ -481,6 +481,26 @@ export default function App() {
 
     patchChat(targetId, c => ({ ...c, title: nextTitle, messages: nextUserMessages, updatedAt: now() }));
 
+    const klass = classifyMessage(userText, { hasWorkspace: !!targetProj?.path });
+    if (isDirectChat(klass)) {
+      // Instant conversation: no task, no tools, no terminal. Streams straight from the saved route.
+      setDirectLive(prev => ({ ...prev, [targetId]: '' }));
+      patchChat(targetId, c => ({ ...c, messages: c.messages.map((m, i) => (i === c.messages.length - 1 && m.role === 'user' ? { ...m, direct: true, at: now() } : m)) }));
+      try {
+        const history = nextUserMessages.map(m => ({ role: m.role, content: m.content }));
+        const r = await window.spark.chatDirect({ chatId: targetId, userMessage: userText, history: history.slice(0, -1).slice(-12), model: target.model || provider.model });
+        const text = r.ok ? r.answer : (r.answer ? `${r.answer}\n\n(Stopped.)` : (r.interrupted ? 'Stopped.' : `I couldn't get a reply: ${r.error || 'unknown error'}`));
+        patchChat(targetId, c => ({ ...c, messages: [...c.messages, { role: 'assistant', content: text, direct: true, at: now(), interrupted: !r.ok }], updatedAt: now() }));
+      } catch (e: any) {
+        patchChat(targetId, c => ({ ...c, messages: [...c.messages, { role: 'assistant', content: `I couldn't get a reply: ${e.message}`, direct: true, at: now(), interrupted: true }] }));
+      } finally {
+        setDirectLive(prev => ({ ...prev, [targetId]: '' }));
+        sendingChatsRef.current.delete(targetId);
+        setRunningChats(prev => ({ ...prev, [targetId]: false }));
+      }
+      return;
+    }
+
     try {
       const history = nextUserMessages.map(m => ({ role: m.role, content: m.content }));
       const result = await window.spark.runAgent({
@@ -494,12 +514,21 @@ export default function App() {
         model: target.model || provider.model,
       });
       await refreshTasks();
+      // A build request with no folder open gets a managed project; attach it to this chat.
+      if (result.project) {
+        setProjects(old => (old.some(x => x.path === result.project.path) ? old : [result.project, ...old]));
+        setActiveProject(result.project.id);
+      }
+      const previewNote = result.preview && !result.preview.ok && result.preview.kind !== 'none'
+        ? `\n\nThe preview could not start. ${result.preview.message}`
+        : '';
       patchChat(targetId, c => ({
         ...c,
+        projectId: result.project ? result.project.id : c.projectId,
         title: (c.title === 'New chat' || c.title === 'New conversation' || !c.title) ? nextTitle : c.title,
         messages: [...c.messages, {
           role: 'assistant',
-          content: result.answer || (result.error ? `Task failed: ${result.error}` : 'Done.'),
+          content: (result.answer || (result.error ? `Task failed: ${result.error}` : 'Done.')) + previewNote,
           steps: result.stages || [],
           interrupted: !!result.interrupted || result.status === 'failed',
           changes: result.changes || [],
@@ -508,6 +537,7 @@ export default function App() {
         updatedAt: now(),
       }));
       if (result.previewUrl) setPreviewUrl(result.previewUrl);
+      if (result.preview?.ok && result.preview.url) { setPreviewUrl(result.preview.url); setWorkPanelTab('preview'); }
       if (result.changes?.length) await refreshGit();
     } catch (e: any) {
       await refreshTasks();
@@ -750,6 +780,28 @@ export default function App() {
     ? [...coreTasks.filter(t => t.chatId === chat.id)].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
     : [];
   const isChatBusy = !!(chat && runningChats[chat.id]);
+
+  // Direct (instant) messages and agent tasks share one chronological timeline.
+  const directMsgs = chat ? chat.messages.filter(m => m.direct) : [];
+  const lastMsg = chat?.messages[chat.messages.length - 1];
+  const directPending = !!(chat && isChatBusy && lastMsg?.role === 'user' && lastMsg.direct);
+  const timeline: any[] | null = chat && (chatCoreTasks.length > 0 || directMsgs.length > 0)
+    ? [
+        ...chatCoreTasks.map(t => ({ at: t.createdAt, key: t.id, task: t })),
+        ...directMsgs.map((m, i) => ({ at: m.at || '', key: `d${i}`, msg: m })),
+        ...(directPending ? [{ at: '\uffff', key: 'live', msg: { role: 'assistant' as const, content: directLive[chat.id] || '', live: true } }] : []),
+      ].sort((a, b) => a.at.localeCompare(b.at))
+    : null;
+  const directBubble = (m: any, key: string) => (
+    <div className={`message ${m.role}`} key={key}>
+      <div className="message-body">
+        {m.role === 'assistant' && (
+          <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span></div>
+        )}
+        {m.content ? <MessageContent content={m.content} /> : <div className="working-state subtle" role="status"><LoaderCircle size={12} className="spin" /><span>Thinking…</span></div>}
+      </div>
+    </div>
+  );
 
   const isNearBottom = (el: HTMLDivElement) => el.scrollHeight - el.scrollTop - el.clientHeight <= 48;
 
@@ -1059,7 +1111,9 @@ export default function App() {
                       </div>
                     ) : (
                       <div className="conversation" ref={conversationRef} onScroll={handleConversationScroll}>
-                        {chatCoreTasks.length > 0 ? chatCoreTasks.map((t: TaskRecord) => {
+                        {timeline ? timeline.map((item: any) => {
+                          if (item.msg) return directBubble(item.msg, item.key);
+                          const t: TaskRecord = item.task;
                           const active = !['completed', 'failed', 'interrupted', 'cancelled'].includes(t.status);
                           return (
                             <TaskCard
@@ -1068,6 +1122,7 @@ export default function App() {
                               isRunning={active}
                               liveText={active ? liveTextByChat[t.chatId] : undefined}
                               liveSteps={active ? liveStepsByChat[t.chatId] : undefined}
+                              activity={activityByChat[t.chatId]}
                               onCancel={id => void window.spark.cancelCoreTask(id)}
                               onRetry={tk => void sendPrompt(tk.prompt, tk.chatId)}
                               onContinue={tk => void sendPrompt(`Continue the interrupted task: ${tk.prompt}`, tk.chatId)}

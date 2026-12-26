@@ -33,7 +33,9 @@ export function classifyProviderError(
   const rawMsg = String(body?.error?.message || '').trim();
   const lowerMsg = rawMsg.toLowerCase();
 
-  if (status === 401 || status === 403) {
+  // Google answers an invalid key with HTTP 400 "API key not valid", not 401.
+  const invalidKey = /api[_ ]key (not valid|invalid)|api_key_invalid|invalid api key|incorrect api key/i.test(`${rawMsg} ${JSON.stringify(body?.error?.details || '')}`);
+  if (status === 401 || status === 403 || (status === 400 && invalidKey)) {
     return new ProviderRequestError(
       `${providerLabel} authentication failed. Check your API key in Settings.`,
       'auth',
