@@ -1,5 +1,36 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { PermissionDecision, PermissionRequest, TaskEvent, TaskRecord } from '../../../electron/core/contracts';
+
+export type LiveActivity = {
+  startedAt: number;
+  current: string;
+  toolCalls: number;
+  filesChanged: string[];
+  installs: number;
+  devServer: boolean;
+  verifying: boolean;
+  log: string[];
+};
+const emptyActivity = (): LiveActivity => ({ startedAt: Date.now(), current: 'Starting', toolCalls: 0, filesChanged: [], installs: 0, devServer: false, verifying: false, log: [] });
+const INSTALL_RE = /\b(?:npm|pnpm|yarn|bun)\s+(?:i|install|add|ci)\b|\bpip3?\s+install\b|\bcargo\s+add\b/i;
+const CHECK_RE = /\b(?:test|lint|build|tsc|typecheck|check|pytest|jest|vitest)\b/i;
+function describeTool(tool: string, args: any): string {
+  const a = args && typeof args === 'object' ? args : {};
+  const target = String(a.path || a.file || a.pattern || a.query || '').slice(0, 60);
+  switch (tool) {
+    case 'list_files': return 'Inspecting project files';
+    case 'read_file': return target ? `Reading ${target}` : 'Reading a file';
+    case 'search_files': return target ? `Searching for "${target}"` : 'Searching the code';
+    case 'edit_file': case 'write_file': return target ? `Editing ${target}` : 'Editing files';
+    case 'start_dev_server': return 'Launching preview';
+    case 'git_status': return 'Checking git status';
+    case 'run_command': {
+      const c = String(a.command || '').slice(0, 80);
+      return INSTALL_RE.test(c) ? 'Installing dependencies' : CHECK_RE.test(c) ? `Running checks: ${c}` : `Running ${c}`;
+    }
+    default: return `Using ${tool.replaceAll('_', ' ')}`;
+  }
+}
 
 const TERMINAL = new Set(['completed', 'failed', 'interrupted', 'cancelled']);
 
@@ -7,8 +38,17 @@ export function useTasks() {
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [liveTextByChat, setLiveTextByChat] = useState<Record<string, string>>({});
   const [liveStepsByChat, setLiveStepsByChat] = useState<Record<string, string[]>>({});
+  const [activityByChat, setActivityByChat] = useState<Record<string, LiveActivity>>({});
   const [runningChats, setRunningChats] = useState<Record<string, boolean>>({});
   const [approvals, setApprovals] = useState<PermissionRequest[]>([]);
+
+  const tasksRef = useRef<TaskRecord[]>([]);
+  useEffect(() => { tasksRef.current = tasks; }, [tasks]);
+  const patchActivity = useCallback((taskId: string, fn: (a: LiveActivity) => LiveActivity) => {
+    const t = tasksRef.current.find(x => x.id === taskId);
+    if (!t) return;
+    setActivityByChat(prev => ({ ...prev, [t.chatId]: fn(prev[t.chatId] || emptyActivity()) }));
+  }, []);
 
   const refreshTasks = useCallback(async () => {
     try {
@@ -30,6 +70,7 @@ export function useTasks() {
           setRunningChats(prev => ({ ...prev, [chatId]: true }));
           setLiveTextByChat(prev => ({ ...prev, [chatId]: '' }));
           setLiveStepsByChat(prev => ({ ...prev, [chatId]: ['Starting task'] }));
+          setActivityByChat(prev => ({ ...prev, [chatId]: emptyActivity() }));
         }
         void refreshTasks();
       } else if (event.type === 'agent.message_delta') {
@@ -41,7 +82,29 @@ export function useTasks() {
           }
           return current;
         });
-      } else if (event.type === 'agent.stage_started' || event.type === 'tool.started') {
+      } else if (event.type === 'tool.started') {
+        const tool = String(event.payload?.tool || '');
+        const label = describeTool(tool, event.payload?.args);
+        const cmd = String(event.payload?.args?.command || '');
+        patchActivity(event.taskId, a => ({
+          ...a, current: label, toolCalls: a.toolCalls + 1,
+          installs: a.installs + (tool === 'run_command' && INSTALL_RE.test(cmd) ? 1 : 0),
+          devServer: a.devServer || tool === 'start_dev_server',
+          log: [...a.log, label].slice(-200),
+        }));
+        const t0 = tasksRef.current.find(x => x.id === event.taskId);
+        if (t0) setLiveStepsByChat(prev => { const l = prev[t0.chatId] || []; const lab = `Using ${tool.replaceAll('_', ' ')}`; return l[l.length - 1] === lab ? prev : { ...prev, [t0.chatId]: [...l, lab].slice(-12) }; });
+      } else if (event.type === 'file.changed') {
+        const f = String(event.payload?.path || '');
+        patchActivity(event.taskId, a => ({
+          ...a, log: [...a.log, `Changed ${f} (+${event.payload?.addedLines ?? 0}/-${event.payload?.removedLines ?? 0})`].slice(-200),
+          filesChanged: f && !a.filesChanged.includes(f) ? [...a.filesChanged, f] : a.filesChanged,
+        }));
+      } else if (event.type === 'verification.started') {
+        patchActivity(event.taskId, a => ({ ...a, current: 'Verifying changes', verifying: true, log: [...a.log, 'Verifying changes'].slice(-200) }));
+      } else if (event.type === 'verification.completed') {
+        patchActivity(event.taskId, a => ({ ...a, verifying: false, log: [...a.log, `Verification: ${String(event.payload?.status || 'done')}`].slice(-200) }));
+      } else if (event.type === 'agent.stage_started') {
         const label = event.type === 'agent.stage_started'
           ? String(event.payload?.stage || '')
           : `Using ${String(event.payload?.tool || '').replaceAll('_', ' ')}`;
@@ -84,7 +147,7 @@ export function useTasks() {
       }
     });
     return () => { unsub?.(); };
-  }, [refreshTasks]);
+  }, [refreshTasks, patchActivity]);
 
   const respondApproval = useCallback(async (decision: PermissionDecision) => {
     await window.spark.respondApproval(decision);
@@ -96,6 +159,7 @@ export function useTasks() {
     coreTasks: tasks,
     liveTextByChat,
     liveStepsByChat,
+    activityByChat,
     runningChats,
     setRunningChats,
     approvals,

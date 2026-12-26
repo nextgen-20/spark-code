@@ -462,3 +462,14 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
 .message.assistant .message-name { margin-bottom: 6px; }
 .task-card-shell, [data-theme='light'] .task-card-shell { background: transparent; border-color: transparent; box-shadow: none; padding: 0; }
 [data-theme='light'] .message-model { background: var(--bg-3); border-color: var(--line); color: var(--text-3); }
+
+/* Adaptive execution: quiet indicator for small tasks, visible panel for large ones */
+.working-state.subtle { font-size: 12px; color: var(--muted, #9a9a9a); padding: 2px 0; }
+.exec-panel { border: 1px solid var(--border, #333); border-radius: 8px; padding: 10px 12px; margin: 8px 0; display: flex; flex-direction: column; gap: 8px; background: color-mix(in srgb, var(--panel, #1c1c1c) 92%, transparent); }
+.exec-head { display: flex; align-items: center; gap: 8px; font-size: 13px; }
+.exec-count { margin-left: auto; font-size: 11px; color: var(--muted, #9a9a9a); }
+.exec-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: 12px; }
+.exec-steps li { display: flex; align-items: center; gap: 6px; color: var(--muted, #9a9a9a); }
+.exec-steps li.current { color: inherit; }
+.exec-files { display: flex; gap: 6px; align-items: center; font-size: 12px; color: var(--muted, #9a9a9a); }
+.exec-log { max-height: 180px; overflow: auto; font-size: 11px; margin: 0; padding: 8px; border-radius: 6px; background: rgba(0,0,0,.25); white-space: pre-wrap; }

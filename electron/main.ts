@@ -17,6 +17,7 @@ import { DirectorStore } from './core/director-store';
 import { DirectorService, defaultDirectorConfig } from './core/director-service';
 import { normalizeMode, sameRouteFallbacks } from './core/connection-manager';
 import { routeChat, testActiveConnection } from './core/chat-router';
+import { runDirectChat } from './core/direct-chat';
 import { runCommand as runSafeCommand, killTree, redactSecrets } from './core/command-runner';
 import { createToolExecutor, TOOL_DEFINITIONS } from './core/agent-tools';
 import { createManagedWorkspace, prepareWorkspace } from './core/managed-workspace';
@@ -150,6 +151,7 @@ ipcMain.handle('github:repos',async()=>githubRepositories());
 ipcMain.handle('github:branches',async(_,repo:string)=>githubBranches(repo));
 ipcMain.handle('github:clone',async(_,repo:string)=>cloneGitHubRepo(repo));
 ipcMain.handle('agent:run',async(_,input)=>agentRun(input));
+ipcMain.handle('chat:direct',async(_,input)=>directChat(input));
 ipcMain.handle('agent:stop',(_,chatId:string)=>{const active=taskManager.listTasks(String(chatId||'')).find(t=>!['completed','failed','interrupted','cancelled'].includes(t.status));if(active&&taskManager.cancelTask(active.id))return true;const run=activeRuns.get(String(chatId||''));if(!run)return false;run.controller.abort();for(const p of run.processes){try{p.kill();}catch{}}return true;});
 ipcMain.handle('tasks:list',(_,chatId?:string)=>taskManager.listTasks(chatId));
 ipcMain.handle('tasks:get',(_,taskId:string)=>taskManager.getTask(taskId));
@@ -319,6 +321,22 @@ app.on('before-quit', () => {
 ipcMain.handle('preview:stop', async (_, root: string) => { await stopPreviewFor(String(root || '')); return true; });
 ipcMain.handle('preview:ensure', async (_, root: string, chatId: string) => ensurePreview(String(root || ''), String(chatId || '')));
 
+
+// Instant conversation: no task record, no tools, no workspace (see core/direct-chat.ts).
+async function directChat({ chatId, userMessage, history, model }: any) {
+  const id = String(chatId || '');
+  const controller = new AbortController();
+  activeRuns.set(id, { controller, processes: new Set() });
+  try {
+    return await runDirectChat({ userMessage, history }, {
+      callModel: (messages, signal, onDelta) => callFreeLLM(messages, false, model && model !== 'auto' ? String(model) : undefined, 'fast', signal, onDelta),
+      onDelta: d => send('chat:delta', { chatId: id, text: d }),
+      redact: redactSecrets,
+    }, controller);
+  } finally {
+    activeRuns.delete(id);
+  }
+}
 async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true }: any) {
   let project: { id: string; name: string; path: string } | null = null;
   // Build request with no folder open: create a managed project folder and work inside it.

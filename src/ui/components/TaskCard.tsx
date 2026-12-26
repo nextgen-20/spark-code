@@ -19,11 +19,14 @@ import {
 } from 'lucide-react';
 import type { FileChangeRecord, TaskRecord } from '../../../electron/core/contracts';
 import MessageContent from '../MessageContent';
+import { classifyMessage, shouldEscalate } from '../../../electron/core/message-classifier';
+import type { LiveActivity } from '../hooks/useTasks';
 
 type Props = {
   task: TaskRecord;
   liveText?: string;
   liveSteps?: string[];
+  activity?: LiveActivity;
   isRunning: boolean;
   onCancel: (taskId: string) => void;
   onRetry: (task: TaskRecord) => void;
@@ -52,6 +55,7 @@ export default function TaskCard({
   task,
   liveText,
   liveSteps,
+  activity,
   isRunning,
   onCancel,
   onRetry,
@@ -65,6 +69,11 @@ export default function TaskCard({
 }: Props) {
   const [traceOpen, setTraceOpen] = useState(false);
   const [detailsOpen, setDetailsOpen] = useState(false);
+  const [logOpen, setLogOpen] = useState(false);
+  // Quiet by default for small work; visible for large work or once real activity shows it is large.
+  const kind = classifyMessage(task.prompt, { hasWorkspace: !!task.workspaceRoot }).kind;
+  const escalated = !!activity && shouldEscalate({ ...activity, filesChanged: activity.filesChanged.length, elapsedMs: Date.now() - activity.startedAt });
+  const visibleMode = kind === 'complex_task' || escalated || (task.changes?.length || 0) >= 3 || task.status === 'failed' || task.status === 'waiting_for_approval';
 
   const steps = isRunning && liveSteps?.length ? liveSteps : task.stages;
   const content = isRunning ? (liveText || '') : task.finalResponse;
@@ -99,7 +108,7 @@ export default function TaskCard({
             )}
           </div>
 
-          {steps.length > 0 && (
+          {steps.length > 0 && !visibleMode && !isRunning && (
             <div className="activity-trace">
               <button type="button" className="activity-toggle" onClick={() => setTraceOpen(!traceOpen)}>
                 <Activity size={12} />
@@ -116,10 +125,37 @@ export default function TaskCard({
             </div>
           )}
 
-          {isRunning && !content && (
-            <div className="working-state">
-              <LoaderCircle size={13} className="spin" />
-              <span>{liveSteps?.[liveSteps.length - 1] || 'Working on task…'}</span>
+          {isRunning && !visibleMode && (
+            <div className="working-state subtle" role="status">
+              <LoaderCircle size={12} className="spin" />
+              <span>{activity?.current || liveSteps?.[liveSteps.length - 1] || 'Working…'}</span>
+            </div>
+          )}
+
+          {visibleMode && (isRunning || steps.length > 0 || (activity?.log.length || 0) > 0) && (
+            <div className="exec-panel" aria-label="Task progress">
+              <div className="exec-head">
+                {isRunning ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
+                <strong>{isRunning ? (activity?.current || 'Working…') : 'Task steps'}</strong>
+                {isRunning && activity && <span className="exec-count">{activity.toolCalls} action{activity.toolCalls === 1 ? '' : 's'}</span>}
+              </div>
+              {steps.length > 0 && (
+                <ol className="exec-steps">
+                  {steps.map((st, idx) => {
+                    const last = idx === steps.length - 1;
+                    return <li key={idx} className={isRunning && last ? 'current' : 'done'}>{isRunning && last ? <LoaderCircle size={11} className="spin" /> : <Check size={11} />}<span>{st}</span></li>;
+                  })}
+                </ol>
+              )}
+              {activity && activity.filesChanged.length > 0 && (
+                <div className="exec-files"><FileCode2 size={12} /><span>Modified: {activity.filesChanged.slice(0, 6).join(', ')}{activity.filesChanged.length > 6 ? ` +${activity.filesChanged.length - 6} more` : ''}</span></div>
+              )}
+              {activity && activity.log.length > 0 && (
+                <>
+                  <button type="button" className="details-toggle" onClick={() => setLogOpen(!logOpen)}>{logOpen ? 'Hide activity log' : `Activity log (${activity.log.length})`}</button>
+                  {logOpen && <pre className="exec-log">{activity.log.join('\n')}</pre>}
+                </>
+              )}
             </div>
           )}
 
