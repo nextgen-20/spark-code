@@ -154,3 +154,12 @@ button { font: inherit; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
+
+
+/* Explicit, centrally controlled advertising placements */
+.ad-slot-wrap { width: min(100% - 64px, 970px); min-height: 0; margin: 0 auto 58px; padding: 14px 18px 18px; border: 1px solid #302b25; border-radius: 7px; background: #131312; }
+.ad-slot-wrap[hidden] { display: none !important; }
+.ad-slot-label { margin: 0 0 10px; color: #82776b; font: 9px/1.4 "Cascadia Code", Consolas, monospace; letter-spacing: 1.3px; text-align: center; }
+.ad-slot { display: block; min-height: 90px; width: 100%; }
+.ad-slot-wrap-footer { margin-top: 62px; margin-bottom: 35px; }
+@media (max-width: 680px) { .ad-slot-wrap { width: calc(100% - 36px); margin-bottom: 40px; padding: 12px; } .ad-slot-wrap-footer { margin-top: 42px; } }
