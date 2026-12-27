@@ -64,8 +64,8 @@ if (menuButton && mobileNav) {
   });
 }
 
-
-// Only explicitly enabled ad units are loaded. Google Auto ads are not enabled.
+// Ads are restricted to explicit placements rendered by the browser workspace.
+// The marketing homepage contains no ad slots. Google Auto ads remain disabled.
 function mountConfiguredAds() {
   const client = adConfig.enabled ? String(adConfig.publisherClient || '') : '';
   if (!/^ca-pub-\\d{8,20}$/.test(client)) return;
