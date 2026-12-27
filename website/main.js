@@ -1,4 +1,5 @@
 import { siteConfig } from './site-config.js';
+import { adConfig } from './ad-config.js';
 
 function httpsUrl(value, host) {
   if (!value) return '';
@@ -62,3 +63,33 @@ if (menuButton && mobileNav) {
     }
   });
 }
+
+
+// Only explicitly enabled ad units are loaded. Google Auto ads are not enabled.
+function mountConfiguredAds() {
+  const client = adConfig.enabled ? String(adConfig.publisherClient || '') : '';
+  if (!/^ca-pub-\\d{8,20}$/.test(client)) return;
+  const configured = Object.entries(adConfig.placements || {}).filter(([, slot]) =>
+    slot && slot.enabled === true && /^\\d{8,20}$/.test(String(slot.slotId || ''))
+  );
+  if (!configured.length) return;
+  const script = document.createElement('script');
+  script.async = true;
+  script.crossOrigin = 'anonymous';
+  script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(client)}`;
+  script.onload = () => {
+    for (const [placement, slot] of configured) {
+      const wrapper = document.querySelector(`[data-ad-placement="${CSS.escape(placement)}"]`);
+      const unit = wrapper?.querySelector('.adsbygoogle');
+      if (!wrapper || !unit) continue;
+      unit.setAttribute('data-ad-client', client);
+      unit.setAttribute('data-ad-slot', String(slot.slotId));
+      wrapper.hidden = false;
+      try { (window.adsbygoogle = window.adsbygoogle || []).push({}); }
+      catch (error) { console.warn('Spark Code ad slot could not be initialized.', error); }
+    }
+  };
+  script.onerror = () => console.warn('Spark Code ads could not load.');
+  document.head.append(script);
+}
+mountConfiguredAds();
