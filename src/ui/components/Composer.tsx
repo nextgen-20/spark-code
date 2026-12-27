@@ -23,12 +23,14 @@ type Props = {
   activeFile: string;
   attachActiveFile: boolean;
   setAttachActiveFile: (v: boolean) => void;
+  /** 'large' for a brand-new chat, 'compact' once a conversation exists. */
+  size?: 'large' | 'compact';
 };
 
 const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   project, prompt, setPrompt, isBusy, selectedModel, selectableModels,
   onSelectModel, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
-  providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile,
+  providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile, size = 'compact',
 }, ref) {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -38,11 +40,11 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
     const el = composerRef.current;
     if (!el) return;
     el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 220)}px`;
-  }, [prompt]);
+    el.style.height = `${Math.min(el.scrollHeight, size === 'large' ? 320 : 180)}px`;
+  }, [prompt, size]);
 
   return (
-    <div className="composer-zone">
+    <div className={`composer-zone ${size === 'large' ? 'is-large' : 'is-compact'}`}>
       <div className="composer">
         <div className="context-row" aria-label="Context">
           <button type="button" className={`ctx-chip ${project ? '' : 'warn'}`} onClick={onAttachWorkspace} title={project?.path || 'Open a folder so the agent can work on files'}>
@@ -69,7 +71,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           }}
           placeholder={project ? `Ask Spark to work in ${project.name}…` : 'Ask anything, or open a folder to let Spark edit code'}
           aria-label="Message Spark Code"
-          rows={2}
+          rows={size === 'large' ? 4 : 1}
         />
 
         <div className="composer-foot">

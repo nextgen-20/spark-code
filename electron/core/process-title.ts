@@ -45,7 +45,7 @@ export function titleForEvent(ev: { type: string; payload?: any }, ctx: { invest
     case 'task.created': return TITLE.understanding;
     case 'agent.stage_started': {
       const st = String(p.stage || '');
-      if (/^Planning/i.test(st)) return TITLE.understanding;
+      if (/^Reading project context/i.test(st)) return TITLE.understanding;
       if (/^Verification/i.test(st)) return TITLE.checks;
       if (/^Fixing/i.test(st)) return TITLE.fixing;
       return TITLE.thinking;
@@ -63,5 +63,26 @@ export function titleForEvent(ev: { type: string; payload?: any }, ctx: { invest
       return null;
     }
     default: return null;
+  }
+}
+
+/**
+ * Step label recorded on the task for a REAL tool call. Steps are only ever created from calls
+ * that happen, so a run that never edits can never show "Editing files".
+ */
+export function stepForTool(tool: string, args: any): string {
+  const a = args && typeof args === 'object' ? args : {};
+  switch (tool) {
+    case 'list_files': case 'read_file': case 'git_status': return 'Reading project files';
+    case 'search_files': return 'Searching the project';
+    case 'edit_file': case 'write_file': return 'Editing files';
+    case 'start_dev_server': return 'Starting preview';
+    case 'run_command': {
+      const c = String(a.command || '').trim();
+      if (INSTALL_RE.test(c)) return 'Installing dependencies';
+      if (CHECK_RE.test(c)) return 'Running checks';
+      return `Running ${c.length > 48 ? c.slice(0, 48) + '…' : c}`;
+    }
+    default: return `Using ${tool.replace(/_/g, ' ')}`;
   }
 }

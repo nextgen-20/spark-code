@@ -12,6 +12,7 @@ import { analyzeRequest, buildSystemPrompt, restrictToReadOnly, selectToolsForBr
 import { assessCommandRisk, resolveCapabilities, type CapabilitySet } from '../permissions';
 import { inspectGitState } from '../project-intel';
 import { runVerification } from './verification-engine';
+import { stepForTool } from './process-title';
 
 export type ModelRunner = (params: {
   messages: any[];
@@ -253,18 +254,17 @@ export class TaskManager {
       let projectContext = '';
       if (!isLightweight && hasWorkspace) {
         await setStatus('planning');
-        startStage('Planning');
+        startStage('Reading project context');
         this.checkpoints.startTask(taskId, input.root);
         const [mem, git] = await Promise.all([this.workspaces.loadMemory(input.root), inspectGitState(input.root)]);
         dirtyFiles = new Set(git.dirtyFiles);
         projectContext = `${this.workspaces.formatContext(mem)}\nGit: ${git.isRepo ? `branch ${git.branch || 'HEAD'}, ${git.dirtyFiles.length} dirty files` : 'not a git repo'}.`;
-        completeStage('Planning');
+        completeStage('Reading project context');
       }
 
       await setStatus('running');
-      if (!isLightweight) {
-        startStage(hasWorkspace ? 'Executing task' : 'Generating response');
-      }
+      // No generic "Executing task" step: steps are added below, one per real change of activity.
+      let lastStep = '';
 
       const basePrompt = buildSystemPrompt(plan, input.root, hasWorkspace);
       const systemPrompt = projectContext ? `${basePrompt}\n${projectContext}` : basePrompt;
@@ -348,6 +348,8 @@ export class TaskManager {
             }
           }
 
+          const step = stepForTool(toolName, args);
+          if (step !== lastStep) { lastStep = step; startStage(step); }
           this.bus.publish(taskId, 'tool.started', { tool: toolName, args });
           try {
             const output = await this.executeTool({
@@ -394,7 +396,6 @@ export class TaskManager {
         task.finalResponse = answer;
       }
 
-      completeStage(hasWorkspace ? 'Executing task' : 'Generating response');
 
       if (controller.signal.aborted) {
         task.interrupted = true;

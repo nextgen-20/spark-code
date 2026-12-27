@@ -504,3 +504,10 @@ button.sb-item:hover { background: var(--bg-3); color: var(--text); }
   .spark-think.is-active .spark-think-mark::before { opacity: .6; }
   .spark-think.is-done { opacity: 0; }
 }
+
+/* Composer size: roomy on a new chat, slim inside a conversation */
+.composer-zone.is-compact .composer textarea { min-height: 36px; padding-top: 7px; }
+.composer-zone.is-compact .context-row { padding-top: 5px; }
+.composer-zone.is-large { padding: 0 20px 20px; }
+.composer-zone.is-large .composer { border-radius: 12px; }
+.composer-zone.is-large .composer textarea { min-height: 112px; font-size: 14px; padding: 14px 16px 6px; }

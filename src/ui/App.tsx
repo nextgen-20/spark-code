@@ -1192,6 +1192,7 @@ export default function App() {
                       activeFile={filePath}
                       attachActiveFile={attachActiveFile}
                       setAttachActiveFile={setAttachActiveFile}
+                      size={chat && (chat.messages.length > 0 || chatCoreTasks.length > 0) ? 'compact' : 'large'}
                     />
                   </section>
 

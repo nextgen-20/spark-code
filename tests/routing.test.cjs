@@ -200,3 +200,29 @@ test('[titles] a failed verification really shows "Fixing an issue" and a failed
   assert.equal(t2.status, 'failed');
   assert.equal(titleForEvent({ type: 'task.state_changed', payload: { to: t2.status } }, { investigating: false }), TITLE.failed);
 });
+
+test('[task card steps] come from real tool calls: an investigation never lists "Editing files"', async () => {
+  const root = tmp('proj-');
+  fs.writeFileSync(path.join(root, 'app.js'), 'var a=1;\n');
+  const env = makeEnv([
+    () => act(call('search_files', { query: 'var' })),
+    () => act(call('read_file', { path: 'app.js' })),
+    () => say('app.js defines a.'),
+  ]);
+  const task = await env.tm.startTask({ chatId: 'c', projectId: null, root, prompt: 'what does app.js do?', history: [], model: 'auto', trusted: true, readOnly: true });
+  assert.equal(task.status, 'completed', task.error || '');
+  assert.ok(task.stages.includes('Searching the project'), task.stages.join(' > '));
+  assert.ok(task.stages.includes('Reading project files'));
+  assert.ok(!task.stages.some(s => /Editing|Executing task|Generating response/.test(s)), task.stages.join(' > '));
+});
+
+test('[task card steps] an edit run lists Editing files only because an edit happened', async () => {
+  const root = tmp('proj-');
+  fs.writeFileSync(path.join(root, 'app.js'), 'var a = "helo";\n');
+  const env = makeEnv([
+    () => act(call('edit_file', { path: 'app.js', old_text: 'helo', new_text: 'hello' })),
+    () => say('Fixed.'),
+  ]);
+  const task = await env.tm.startTask({ chatId: 'c', projectId: null, root, prompt: 'Fix the typo in app.js', history: [], model: 'auto', trusted: true });
+  assert.ok(task.stages.includes('Editing files'), task.stages.join(' > '));
+});

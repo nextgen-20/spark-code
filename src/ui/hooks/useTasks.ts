@@ -82,7 +82,7 @@ export function useTasks() {
         if (chatId) {
           setRunningChats(prev => ({ ...prev, [chatId]: true }));
           setLiveTextByChat(prev => ({ ...prev, [chatId]: '' }));
-          setLiveStepsByChat(prev => ({ ...prev, [chatId]: ['Starting task'] }));
+          setLiveStepsByChat(prev => ({ ...prev, [chatId]: [] }));
           setActivityByChat(prev => ({ ...prev, [chatId]: emptyActivity() }));
         }
         void refreshTasks();
@@ -105,8 +105,6 @@ export function useTasks() {
           devServer: a.devServer || tool === 'start_dev_server',
           log: [...a.log, label].slice(-200),
         }));
-        const t0 = tasksRef.current.find(x => x.id === event.taskId);
-        if (t0) setLiveStepsByChat(prev => { const l = prev[t0.chatId] || []; const lab = `Using ${tool.replaceAll('_', ' ')}`; return l[l.length - 1] === lab ? prev : { ...prev, [t0.chatId]: [...l, lab].slice(-12) }; });
       } else if (event.type === 'file.changed') {
         const f = String(event.payload?.path || '');
         patchActivity(event.taskId, a => ({
