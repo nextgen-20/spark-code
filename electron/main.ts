@@ -337,7 +337,7 @@ async function directChat({ chatId, userMessage, history, model }: any) {
     activeRuns.delete(id);
   }
 }
-async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true }: any) {
+async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true, askBeforeEdits = false }: any) {
   let project: { id: string; name: string; path: string } | null = null;
   // Build request with no folder open: create a managed project folder and work inside it.
   const prepared = await prepareWorkspace({ root, prompt: String(userMessage || ''), baseDir: path.join(app.getPath('documents'), 'Spark Code Projects') }, wantsToBuild);
@@ -353,6 +353,7 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
     history: Array.isArray(history) ? history : [],
     model: String(model || 'auto'),
     trusted: trusted !== false,
+    askBeforeEdits: askBeforeEdits === true,
   });
   let preview: PreviewOutcome | null = null;
   if (root && task.status === 'completed' && task.changes.length) {

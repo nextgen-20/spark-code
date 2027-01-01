@@ -59,6 +59,8 @@ export type StartTaskInput = {
   model: string;
   provider?: string;
   trusted?: boolean;
+  /** When true, every file write/edit waits for the user's approval first. */
+  askBeforeEdits?: boolean;
 };
 
 export class TaskManager {
@@ -342,6 +344,31 @@ export class TaskManager {
                 messages.push({ role: 'tool', tool_call_id: call.id, name: toolName, content: denied });
                 continue;
               }
+            }
+          }
+
+          if (input.askBeforeEdits === true && (toolName === 'write_file' || toolName === 'edit_file')) {
+            const target = String(args.path || args.file || '');
+            const summary = `${toolName === 'write_file' ? 'Create or overwrite' : 'Edit'} ${target || 'a file'}`;
+            await setStatus('waiting_for_approval');
+            this.bus.publish(taskId, 'permission.required', {
+              tool: toolName,
+              capability: 'filesystem.write',
+              summary,
+              risk: 'medium',
+              reason: 'Ask before edits is on. Approve to let Spark change this file.',
+            });
+            const decision = await this.approvals.requestApproval(
+              { taskId, tool: toolName, capability: 'filesystem.write', summary, risk: 'medium', reason: 'Ask before edits is on. Approve to let Spark change this file.' },
+              `${toolName}:${target}`,
+              controller.signal,
+            );
+            await setStatus('running');
+            if (decision.decision === 'deny') {
+              const denied = `User denied the edit to ${target || 'the file'}. Do not retry it; continue without that change or ask what to do instead.`;
+              this.bus.publish(taskId, 'tool.failed', { tool: toolName, error: denied });
+              messages.push({ role: 'tool', tool_call_id: call.id, name: toolName, content: denied });
+              continue;
             }
           }
 
