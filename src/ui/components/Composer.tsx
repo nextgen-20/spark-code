@@ -1,5 +1,5 @@
 import React, { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { ArrowUp, FileCode2, FolderOpen, Plus, Square, X } from 'lucide-react';
+import { ArrowUp, FileCode2, FolderOpen, Hand, Plus, Square, Zap, X } from 'lucide-react';
 import ModelPicker from './ModelPicker';
 
 export type ComposerHandle = { focus: () => void };
@@ -23,12 +23,17 @@ type Props = {
   activeFile: string;
   attachActiveFile: boolean;
   setAttachActiveFile: (v: boolean) => void;
+  askBeforeEdits: boolean;
+  onToggleAskBeforeEdits: () => void;
+  enterToSend: boolean;
+  variant?: 'home' | 'panel';
 };
 
 const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   project, prompt, setPrompt, isBusy, selectedModel, selectableModels,
   onSelectModel, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
   providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile,
+  askBeforeEdits, onToggleAskBeforeEdits, enterToSend, variant = 'panel',
 }, ref) {
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
@@ -42,7 +47,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   }, [prompt]);
 
   return (
-    <div className="composer-zone">
+    <div className={`composer-zone ${variant === 'home' ? 'home-variant' : ''}`}>
       <div className="composer">
         <div className="context-row" aria-label="Context">
           <button type="button" className={`ctx-chip ${project ? '' : 'warn'}`} onClick={onAttachWorkspace} title={project?.path || 'Open a folder so the agent can work on files'}>
@@ -62,7 +67,8 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
           value={prompt}
           onChange={e => setPrompt(e.target.value)}
           onKeyDown={e => {
-            if (e.key === 'Enter' && !e.shiftKey) {
+            const sendKey = enterToSend ? (e.key === 'Enter' && !e.shiftKey) : (e.key === 'Enter' && (e.ctrlKey || e.metaKey));
+            if (sendKey) {
               e.preventDefault();
               onSend();
             }
@@ -87,9 +93,14 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
               )}
             </div>
             <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} hasModels={hasModels} />
+            <button type="button" className={`perm-chip ${askBeforeEdits ? 'on' : ''}`} aria-pressed={askBeforeEdits} onClick={onToggleAskBeforeEdits}
+              title={askBeforeEdits ? 'Spark asks before it creates or changes a file. Click to let it edit automatically.' : 'Spark edits files without asking. Click to require your approval for each edit.'}>
+              {askBeforeEdits ? <Hand size={13} /> : <Zap size={13} />}
+              <span>{askBeforeEdits ? 'Ask before edits' : 'Edit automatically'}</span>
+            </button>
           </div>
           <div className="composer-right">
-            <span className="composer-keys"><kbd>Enter</kbd> send</span>
+            <span className="composer-keys">{enterToSend ? <><kbd>Enter</kbd> send</> : <><kbd>Ctrl</kbd>+<kbd>Enter</kbd> send</>}</span>
             <button type="button" className={`send-btn ${isBusy ? 'stop' : ''}`} onClick={isBusy ? onStop : onSend} disabled={!prompt.trim() && !isBusy} title={isBusy ? 'Stop' : 'Send'} aria-label={isBusy ? 'Stop' : 'Send'}>
               {isBusy ? <Square size={12} /> : <ArrowUp size={15} />}
             </button>
