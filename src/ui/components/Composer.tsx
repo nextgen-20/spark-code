@@ -12,6 +12,7 @@ type Props = {
   selectedModel: string;
   selectableModels: string[];
   onSelectModel: (model: string) => void;
+  onConnectModels?: () => void;
   onSend: () => void;
   onStop: () => void;
   onAttachWorkspace: () => void;
@@ -31,7 +32,7 @@ type Props = {
 
 const Composer = forwardRef<ComposerHandle, Props>(function Composer({
   project, prompt, setPrompt, isBusy, selectedModel, selectableModels,
-  onSelectModel, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
+  onSelectModel, onConnectModels, onSend, onStop, onAttachWorkspace, onNewProject, onDetachWorkspace,
   providerMode, connection, hasModels, activeFile, attachActiveFile, setAttachActiveFile,
   askBeforeEdits, onToggleAskBeforeEdits, enterToSend, variant = 'panel',
 }, ref) {
@@ -92,7 +93,7 @@ const Composer = forwardRef<ComposerHandle, Props>(function Composer({
                 </div>
               )}
             </div>
-            <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} hasModels={hasModels} />
+            <ModelPicker value={selectedModel} models={selectableModels} onChange={onSelectModel} connection={connection} mode={providerMode} hasModels={hasModels} onConnect={onConnectModels} />
             <button type="button" className={`perm-chip ${askBeforeEdits ? 'on' : ''}`} aria-pressed={askBeforeEdits} onClick={onToggleAskBeforeEdits}
               title={askBeforeEdits ? 'Spark asks before it creates or changes a file. Click to let it edit automatically.' : 'Spark edits files without asking. Click to require your approval for each edit.'}>
               {askBeforeEdits ? <Hand size={13} /> : <Zap size={13} />}

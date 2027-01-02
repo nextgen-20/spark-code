@@ -239,3 +239,19 @@ body.home-mode { min-width: 0; }
 .model-option-name { flex: 1; }
 .model-option-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .model-free { flex: none; }
+
+.model-free-hint { padding: 6px 10px 10px; display: grid; gap: 8px; }
+.model-free-hint p { margin: 0; font-size: 12px; line-height: 1.45; opacity: .75; white-space: normal; }
+.model-free-marks { display: flex; gap: 10px; align-items: center; }
+
+/* ---------- Session look from the Subframe "Glow" screens ---------- */
+.home-shell .message.user { justify-content: flex-end; }
+.home-shell .message.user .message-body { background: var(--h-bubble, #ffe4d1); border: 0; border-radius: 20px; padding: 11px 18px; max-width: min(520px, 82%); }
+.home-shell .message.user .message-name { display: none; }
+[data-theme='dark'] .home-shell .message.user .message-body { --h-bubble: rgba(255, 138, 61, .16); }
+.home-shell .exec-panel, .home-shell .task-card-shell .sp-line { border-radius: 999px; }
+.approval-dialog { border-radius: 24px; border: 1px solid var(--h-line, rgba(0,0,0,.12)); box-shadow: var(--h-shadow, 0 20px 60px rgba(226,110,50,.18)); }
+.approval-dialog h2 { font-size: 17px; }
+.approval-dialog .primary-btn { border-radius: 999px; background: linear-gradient(135deg, #ff8a3d, #f2661f); border: 0; color: #fff; }
+.approval-dialog .secondary-btn { border-radius: 999px; }
+.approval-cmd { border-radius: 14px; }

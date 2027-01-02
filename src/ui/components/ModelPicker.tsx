@@ -12,9 +12,11 @@ type Props = {
   mode: string;
   hasModels: boolean;
   direction?: 'up' | 'down';
+  /** Opens Settings so the user can add a provider key. */
+  onConnect?: () => void;
 };
 
-export default function ModelPicker({ value, models, onChange, connection, mode, hasModels, direction = 'up' }: Props) {
+export default function ModelPicker({ value, models, onChange, connection, mode, hasModels, direction = 'up', onConnect }: Props) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement | null>(null);
 
@@ -55,6 +57,18 @@ export default function ModelPicker({ value, models, onChange, connection, mode,
               ))}
             </div>
           ))}
+          {!models.some(isFreeModel) && (
+            <div className="model-group">
+              <div className="model-group-label">Free open models</div>
+              <div className="model-free-hint">
+                <div className="model-free-marks">
+                  {['meta-llama/llama', 'qwen/qwen3', 'deepseek/deepseek-r1', 'mistralai/mistral', 'google/gemma', 'openai/gpt-oss', 'nvidia/nemotron'].map(m => <ModelMark key={m} model={m} size={16} />)}
+                </div>
+                <p>Llama, Qwen, DeepSeek, Mistral, Gemma, gpt-oss and more appear here once a provider that offers them is connected. Their exact names come from the provider.</p>
+                {onConnect && <button type="button" className="secondary-btn" onClick={() => { setOpen(false); onConnect(); }}>Connect OpenRouter</button>}
+              </div>
+            </div>
+          )}
           <div className="model-group">
             <div className="model-group-label">Local</div>
             <button type="button" className="model-option disabled" disabled title="Reserved for the future SPARQ local model. Not available yet.">

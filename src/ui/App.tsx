@@ -908,6 +908,7 @@ export default function App() {
                       selectedModel={chat?.model || provider.model || 'auto'}
                       selectableModels={selectableModels}
                       onSelectModel={chooseProviderModel}
+                      onConnectModels={() => openSettings('models')}
                       onSend={() => void sendPrompt()}
                       onStop={() => { if (chat) void window.spark.stopAgent(chat.id); }}
                       onAttachWorkspace={() => void addProject()}
@@ -1038,7 +1039,7 @@ export default function App() {
                         }) : chat?.messages.map((m, i) => (
                           <div className={`message ${m.role}`} key={i}>
                             <div className="message-body">
-                              <div className="message-name">{m.role === 'assistant' && <img className="assistant-mark" src={sparkMark} alt="" />}{m.role === 'user' ? 'You' : 'Spark'} {m.role === 'assistant' && <span className="message-model"><ModelMark model={chat.model || provider.model} size={13} />{chat.model || provider.model}</span>}</div>
+                              {m.role === 'assistant' && <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" />Spark <span className="message-model"><ModelMark model={chat.model || provider.model} size={13} />{chat.model || provider.model}</span></div>}
                               <MessageContent content={m.content} />
                             </div>
                           </div>
