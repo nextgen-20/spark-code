@@ -10,6 +10,7 @@ import {
   FolderOpen,
   GitBranch,
   LoaderCircle,
+  Menu,
   MessageSquare,
   Moon,
   PanelLeft,
@@ -25,6 +26,7 @@ import {
 } from 'lucide-react';
 import sparkMark from '../../assets/brand/spark-mark-64.png';
 import sparkWordmark from '../../assets/brand/spark-code-wordmark.png';
+import ModelMark from './components/ModelMark';
 import ProviderSettings from './ProviderSettings';
 import MessageContent from './MessageContent';
 import Sidebar from './components/Sidebar';
@@ -43,6 +45,11 @@ import Approvals from './components/Approvals';
 import CommandPalette, { type PaletteAction } from './components/CommandPalette';
 import DirectorSettings from './components/DirectorSettings';
 import { useTasks } from './hooks/useTasks';
+import { useTheme } from './hooks/useTheme';
+import HomeSidebar from './components/HomeSidebar';
+import HomeScreen from './components/HomeScreen';
+import SettingsView, { type SettingsSection } from './components/SettingsView';
+import { AppearanceSection, PermissionsSection, GeneralSection, AboutSection } from './components/SettingsSections';
 import type { DirectorConfig, DirectorEvent, DirectorRunRecord, FileChangeRecord, TaskRecord } from '../../electron/core/contracts';
 
 type Project = { id: string; name: string; path: string };
@@ -114,7 +121,15 @@ export default function App() {
     else if (t) setEditorTab(t);
   };
   const [paletteOpen, setPaletteOpen] = useState(false);
-  const [theme, setTheme] = useState<'dark' | 'light'>(() => (localStorage.getItem('spark-theme') === 'light' ? 'light' : 'dark'));
+  const { preference: themePref, theme, setPreference: setThemePref, toggle: toggleTheme } = useTheme();
+  const [askBeforeEdits, setAskBeforeEdits] = useState<boolean>(() => { try { return localStorage.getItem('spark-ask-before-edits') !== 'off'; } catch { return true; } });
+  const [enterToSend, setEnterToSend] = useState<boolean>(() => { try { return localStorage.getItem('spark-enter-to-send') !== 'off'; } catch { return true; } });
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance');
+  const [homeSideOpen, setHomeSideOpen] = useState(false);
+  const [browserAccess, setBrowserAccess] = useState<'off' | 'ask' | 'on'>(() => { try { const v = localStorage.getItem('spark-browser-access'); return v === 'off' || v === 'on' ? v : 'ask'; } catch { return 'ask'; } });
+  useEffect(() => { try { localStorage.setItem('spark-browser-access', browserAccess); } catch {} }, [browserAccess]);
+  useEffect(() => { try { localStorage.setItem('spark-ask-before-edits', askBeforeEdits ? 'on' : 'off'); } catch {} }, [askBeforeEdits]);
+  useEffect(() => { try { localStorage.setItem('spark-enter-to-send', enterToSend ? 'on' : 'off'); } catch {} }, [enterToSend]);
   const [prompt, setPrompt] = useState('');
   const [tree, setTree] = useState<any[]>([]);
   const [openFiles, setOpenFiles] = useState<{ path: string; content: string; dirty: boolean }[]>([]);
@@ -187,10 +202,6 @@ export default function App() {
 
   const patchChat = useCallback((id: string, fn: (c: Chat) => Chat) => setChats(old => old.map(c => (c.id === id ? fn(c) : c))), []);
 
-  useEffect(() => {
-    document.documentElement.dataset.theme = theme;
-    try { localStorage.setItem('spark-theme', theme); } catch {}
-  }, [theme]);
 
   useEffect(() => {
     (async () => {
@@ -512,6 +523,8 @@ export default function App() {
           : userText,
         history: history.slice(0, -1),
         model: target.model || provider.model,
+        askBeforeEdits,
+        browserAccess,
       });
       await refreshTasks();
       // A build request with no folder open gets a managed project; attach it to this chat.
@@ -611,7 +624,7 @@ export default function App() {
       { id: 'wp-verify', label: 'Open Verification panel', run: () => { setPage('chat'); setWorkPanelTab('verification'); } },
       { id: 'wp-director', label: 'Open Multi-Agent Director Mode', run: () => { setPage('chat'); setWorkPanelTab('director'); } },
     ] : []),
-    { id: 'toggle-theme', label: theme === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode', run: () => setTheme(theme === 'dark' ? 'light' : 'dark') },
+    { id: 'toggle-theme', label: theme === 'dark' ? 'Switch to Light mode' : 'Switch to Dark mode', run: toggleTheme },
     { id: 'focus-ai', label: 'Focus AI panel', hint: 'Ctrl+L', run: () => focusAi() },
     { id: 'toggle-side', label: 'Toggle side bar', hint: 'Ctrl+B', run: () => setSideOpen(o => !o) },
     { id: 'toggle-ai', label: 'Toggle AI panel', hint: 'Ctrl+Alt+B', run: () => setAiOpen(o => !o) },
@@ -796,7 +809,7 @@ export default function App() {
     <div className={`message ${m.role}`} key={key}>
       <div className="message-body">
         {m.role === 'assistant' && (
-          <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span></div>
+          <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span>{chat?.model && chat?.model !== 'auto' && <span className="message-model"><ModelMark model={chat?.model} size={13} />{chat?.model}</span>}</div>
         )}
         {m.content ? <MessageContent content={m.content} /> : <div className="working-state subtle" role="status"><LoaderCircle size={12} className="spin" /><span>Thinking…</span></div>}
       </div>
@@ -881,6 +894,210 @@ export default function App() {
   const dirtyPaths = new Set(openFiles.filter(f => f.dirty).map(f => f.path));
   const activeModel = chat?.model || provider.model || 'auto';
   const hasProject = !!project;
+  const homeMode = !hasProject;
+  const emptyChat = !chatCoreTasks.length && !chat?.messages.length;
+  const openSettings = (section: SettingsSection = 'appearance') => { setSettingsSection(section); setPage('settings'); setHomeSideOpen(false); };
+  useEffect(() => { document.body.classList.toggle('home-mode', homeMode); return () => document.body.classList.remove('home-mode'); }, [homeMode]);
+
+  const composerEl = (
+                    <Composer
+                      project={project}
+                      prompt={prompt}
+                      setPrompt={setPrompt}
+                      isBusy={isChatBusy}
+                      selectedModel={chat?.model || provider.model || 'auto'}
+                      selectableModels={selectableModels}
+                      onSelectModel={chooseProviderModel}
+                      onSend={() => void sendPrompt()}
+                      onStop={() => { if (chat) void window.spark.stopAgent(chat.id); }}
+                      onAttachWorkspace={() => void addProject()}
+                      onNewProject={() => setNewProjectOpen(true)}
+                      onDetachWorkspace={detachWorkspace}
+                      ref={composerRef}
+                      providerMode={provider.mode}
+                      connection={providerConnection}
+                      hasModels={selectableModels.some(x => x !== 'auto' && x !== 'auto:fast')}
+                      activeFile={filePath}
+                      attachActiveFile={attachActiveFile}
+                      setAttachActiveFile={setAttachActiveFile}
+                      askBeforeEdits={askBeforeEdits}
+                      onToggleAskBeforeEdits={() => setAskBeforeEdits(v => !v)}
+                      enterToSend={enterToSend}
+                      variant={homeMode ? 'home' : 'panel'}
+                    />
+  );
+
+  const githubCard = (
+    <div className="provider-card github-provider-card">
+                    <div className="provider-title"><div className="provider-icon">GH</div><div><h3>GitHub</h3><p>Connect to browse repositories and clone a workspace</p></div><span className={`connection ${github.connected ? 'connected' : ''}`}><i />{github.connected ? github.login || 'Connected' : 'Not connected'}</span></div>
+                    <div className="provider-form">
+                      <div className="settings-controls">{github.connected ? <><button className="secondary-btn" onClick={refreshGitHubRepos}><RefreshCw size={14} /> Refresh repositories</button><button className="danger-btn" onClick={() => window.spark.githubDisconnect()}><Trash2 size={14} /> Disconnect</button></> : <button className="primary-btn" onClick={connectGitHub}>Connect GitHub</button>}</div>
+                      {githubCode && <div className="provider-result">GitHub device code: <strong>{githubCode}</strong></div>}
+                      {githubMessage && <div className="field-hint">{githubMessage}</div>}
+                      {github.connected && <><label>Accessible repositories</label><div className="settings-grid"><select className="text-field" value={githubSelectedRepo} onChange={e => chooseGitHubRepo(e.target.value)}><option value="">Select a repository</option>{githubRepos.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? ' · private' : ''}</option>)}</select>{githubSelectedRepo && <div><div className="field-hint">Branches: {githubBranches.join(', ') || 'None found'}</div><button className="secondary-btn" onClick={() => cloneGitHubRepo(githubSelectedRepo)}><FolderOpen size={14} /> Clone into workspace</button></div>}</div></>}
+                    </div>
+                  </div>
+  );
+
+  const settingsNode = (
+    <SettingsView
+      section={settingsSection}
+      onSection={setSettingsSection}
+      onBack={() => setPage('chat')}
+      sections={{
+        appearance: <AppearanceSection preference={themePref} resolved={theme} onChange={setThemePref} />,
+        models: (<>
+                  <ProviderSettings provider={provider} setProvider={setProvider} models={providerModels} setModels={setProviderModels} metadata={providerMetadata} setMetadata={setProviderMetadata} connection={providerConnection} setConnection={setProviderConnection} result={providerResult} setResult={setProviderResult} testing={testing} setTesting={setTesting} />
+                  <DirectorSettings config={directorConfig} setConfig={setDirectorConfig} availableModels={selectableModels} />
+        </>),
+        github: githubCard,
+        permissions: <PermissionsSection askBeforeEdits={askBeforeEdits} onToggle={() => setAskBeforeEdits(v => !v)} browserAccess={browserAccess} onBrowserAccess={setBrowserAccess} />,
+        general: <GeneralSection enterToSend={enterToSend} onToggle={() => setEnterToSend(v => !v)} />,
+        about: <AboutSection />,
+      }}
+    />
+  );
+
+  const overlays = (
+    <>
+        {error && <div className="toast"><Activity size={15} />{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
+        {workspaceNotice && <div className="toast notice-toast"><FolderOpen size={15} />{workspaceNotice}<button onClick={() => setWorkspaceNotice('')}><X size={14} /></button></div>}
+        {fallbackNotice && <div className="toast notice-toast"><RefreshCw size={15} />{fallbackNotice}<button onClick={() => setFallbackNotice('')}><X size={14} /></button></div>}
+        <Approvals requests={approvals} onRespond={respondApproval} />
+        <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
+        {newProjectOpen && (
+          <div className="project-overlay" role="presentation" onClick={e => { if (e.target === e.currentTarget) setNewProjectOpen(false); }}>
+            <form className="project-dialog" onSubmit={e => { e.preventDefault(); void createProject(); }}>
+              <div className="dialog-mark"><img src={sparkMark} alt="" /></div>
+              <button className="dialog-close" type="button" onClick={() => setNewProjectOpen(false)} aria-label="Close"><X size={15} /></button>
+              <span className="dialog-eyebrow">NEW LOCAL PROJECT</span>
+              <h2>Start with a clean workspace.</h2>
+              <p>Spark will create a project folder for you. No existing repository or folder selection needed.</p>
+              <label htmlFor="new-project-name">Project name</label>
+              <input id="new-project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} placeholder="e.g. Sunny Side Studio" />
+              <small className="project-location">Documents / Spark Code Projects / {newProjectName.trim() || 'Project name'}</small>
+              <div className="dialog-actions"><button type="button" className="secondary-btn" onClick={() => setNewProjectOpen(false)}>Cancel</button><button type="submit" className="primary-btn" disabled={!newProjectName.trim()}><Plus size={14} /> Create project</button></div>
+            </form>
+          </div>
+        )}
+    </>
+  );
+
+  const aiPanel = (
+                <aside className="ai-panel" style={hasProject ? { width: aiSize.size } : undefined} aria-label="AI assistant">
+                  <div className="ai-head" hidden={homeMode}>
+                    <span className="ai-title"><img src={sparkMark} alt="" /> Spark</span>
+                    <span className="ai-chat-title" title={chat?.title}>{chat?.title || 'New chat'}</span>
+                    <button type="button" className="icon-btn" onClick={() => newChat(null)} title="New chat" aria-label="New chat"><Plus size={15} /></button>
+                    <button type="button" className="icon-btn" onClick={() => showSide('chats')} title="Chat history (Ctrl+Shift+H)" aria-label="Chat history"><MessageSquare size={14} /></button>
+                  </div>
+                  <section className={`chat-view ${chatCoreTasks.length || chat?.messages.length ? 'has-messages' : ''}`}>
+                    {!chatCoreTasks.length && !chat?.messages.length ? (
+                      homeMode ? (
+                        <HomeScreen
+                          github={github}
+                          setupNeeded={!provider.baseUrl}
+                          onOpenFolder={() => void addProject()}
+                          onNewProject={() => setNewProjectOpen(true)}
+                          onGitHub={() => openSettings('github')}
+                          onSetup={() => openSettings('models')}
+                        >{composerEl}</HomeScreen>
+                      ) : (
+                      <div className="welcome">
+                        <img className="home-wordmark" src={sparkWordmark} alt="Spark Code" />
+                        <h1>What should we build?</h1>
+                  <p className="welcome-lede">{project ? `Spark can read, edit and run code in ${project.name}. Changes are shown as a diff you can review and undo.` : 'Chat with Spark, or open a folder so it can read, edit and run code in your project.'}</p>
+                        {!provider.baseUrl && <button className="setup-callout" onClick={() => setPage('settings')}><ShieldCheck size={13} /> Configure Spark Code AI service <ChevronRight size={13} /></button>}
+                      </div>
+                      )
+                    ) : (
+                      <div className="conversation" ref={conversationRef} onScroll={handleConversationScroll}>
+                        {timeline ? timeline.map((item: any) => {
+                          if (item.msg) return directBubble(item.msg, item.key);
+                          const t: TaskRecord = item.task;
+                          const active = !['completed', 'failed', 'interrupted', 'cancelled'].includes(t.status);
+                          return (
+                            <TaskCard
+                              key={t.id}
+                              task={t}
+                              isRunning={active}
+                              liveText={active ? liveTextByChat[t.chatId] : undefined}
+                              liveSteps={active ? liveStepsByChat[t.chatId] : undefined}
+                              activity={activityByChat[t.chatId]}
+                              onCancel={id => void window.spark.cancelCoreTask(id)}
+                              onRetry={tk => void sendPrompt(tk.prompt, tk.chatId)}
+                              onContinue={tk => void sendPrompt(`Continue the interrupted task: ${tk.prompt}`, tk.chatId)}
+                              onAttachWorkspace={tk => void addProject(tk)}
+                              onReviewChanges={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('diff'); }}
+                              onOpenPreview={url => { setPreviewUrl(url); setWorkPanelTab('preview'); }}
+                              onOpenTerminal={() => setWorkPanelTab('terminal')}
+                              onOpenVerification={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('verification'); }}
+                              onUndoTask={async id => { await window.spark.undoTaskChanges(id); await refreshTasks(); await refreshGit(); }}
+                            />
+                          );
+                        }) : chat?.messages.map((m, i) => (
+                          <div className={`message ${m.role}`} key={i}>
+                            <div className="message-body">
+                              <div className="message-name">{m.role === 'assistant' && <img className="assistant-mark" src={sparkMark} alt="" />}{m.role === 'user' ? 'You' : 'Spark'} {m.role === 'assistant' && <span className="message-model"><ModelMark model={chat.model || provider.model} size={13} />{chat.model || provider.model}</span>}</div>
+                              <MessageContent content={m.content} />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
+                    {showJumpToLatest && (
+                      <button type="button" className="jump-latest-btn" onClick={jumpToLatest}>
+                        <ArrowDown size={13} /> Jump to latest
+                      </button>
+                    )}
+
+                    {provider.mode === 'shared' && providerConnection === 'disconnected' && externalModels.length === 0 && (
+                      <div className="provider-offline-banner" role="status">
+                        <Activity size={14} />
+                        <span>{providerResult || 'Shared Spark Code AI is currently unavailable.'}</span>
+                        <button type="button" className="secondary-btn" onClick={() => setPage('settings')}>Open Settings</button>
+                      </div>
+                    )}
+
+                    {!(homeMode && emptyChat) && composerEl}
+                  </section>
+
+                </aside>
+  );
+
+  if (homeMode) {
+    return (
+      <div className={`ide ${theme}`}>
+        <div className={`home-shell ${homeSideOpen ? 'side-open' : ''}`}>
+          <HomeSidebar
+            chats={chats}
+            activeChat={activeChat}
+            runningChats={runningChats}
+            github={github}
+            settingsActive={page === 'settings'}
+            onNewSession={() => { newChat(null); setPage('chat'); setHomeSideOpen(false); focusAi(); }}
+            onSelectChat={id => { const target = chats.find(c => c.id === id); setActiveChat(id); setActiveProject(target?.projectId || ''); setPage('chat'); setAiOpen(true); setHomeSideOpen(false); }}
+            onRenameChat={renameChat}
+            onDeleteChat={deleteChat}
+            onOpenSettings={() => openSettings(settingsSection)}
+            onClose={() => setHomeSideOpen(false)}
+          />
+          <div className="home-scrim" onClick={() => setHomeSideOpen(false)} />
+          <main className="home-main">
+            <div className="home-topbar">
+              <button type="button" className="home-menu-btn" onClick={() => setHomeSideOpen(true)} aria-label="Open sessions"><Menu size={18} /></button>
+              <button type="button" className={`gh-chip ${github.connected ? 'on' : ''}`} onClick={() => openSettings('github')} title={github.connected ? 'GitHub settings' : 'Connect GitHub'}>
+                <GitBranch size={14} />{github.connected ? `GitHub: ${github.login || 'connected'}` : 'GitHub not connected'}<i />
+              </button>
+            </div>
+            <div className="home-body">{page === 'settings' ? settingsNode : aiPanel}</div>
+          </main>
+        </div>
+        {overlays}
+      </div>
+    );
+  }
 
   return (
     <div className={`ide ${theme}`}>
@@ -894,7 +1111,7 @@ export default function App() {
         onDetach={detachWorkspace}
         onPalette={() => setPaletteOpen(true)}
         theme={theme}
-        onToggleTheme={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
+        onToggleTheme={toggleTheme}
         sideOpen={sideOpen}
         onToggleSide={() => setSideOpen(o => !o)}
         terminalOpen={terminalOpen}
@@ -978,33 +1195,7 @@ export default function App() {
 
         <main className="ide-main">
           {page === 'settings' ? (
-          <section className="settings-page">
-            <div className="settings-wrap">
-              <div className="eyebrow"><span className="eyebrow-line" /> PREFERENCES</div>
-              <h1>Settings</h1>
-              <p className="settings-lede">Manage your models and how Spark Code connects to them.</p>
-              <div className="settings-layout">
-                <div className="settings-content">
-                  <div className="settings-heading">
-                    <div><h2>Models &amp; API Keys</h2><p>Choose Local (FreeLLM on this computer), Shared AI (hosted by Spark Code) or your own provider key.</p></div>
-                    <span className="secure-chip"><ShieldCheck size={13} /> OS safeStorage</span>
-                  </div>
-                  <ProviderSettings provider={provider} setProvider={setProvider} models={providerModels} setModels={setProviderModels} metadata={providerMetadata} setMetadata={setProviderMetadata} connection={providerConnection} setConnection={setProviderConnection} result={providerResult} setResult={setProviderResult} testing={testing} setTesting={setTesting} />
-                  <DirectorSettings config={directorConfig} setConfig={setDirectorConfig} availableModels={selectableModels} />
-                  <div className="provider-card github-provider-card">
-                    <div className="provider-title"><div className="provider-icon">GH</div><div><h3>GitHub</h3><p>Connect to browse repositories and clone a workspace</p></div><span className={`connection ${github.connected ? 'connected' : ''}`}><i />{github.connected ? github.login || 'Connected' : 'Not connected'}</span></div>
-                    <div className="provider-form">
-                      <div className="settings-controls">{github.connected ? <><button className="secondary-btn" onClick={refreshGitHubRepos}><RefreshCw size={14} /> Refresh repositories</button><button className="danger-btn" onClick={() => window.spark.githubDisconnect()}><Trash2 size={14} /> Disconnect</button></> : <button className="primary-btn" onClick={connectGitHub}>Connect GitHub</button>}</div>
-                      {githubCode && <div className="provider-result">GitHub device code: <strong>{githubCode}</strong></div>}
-                      {githubMessage && <div className="field-hint">{githubMessage}</div>}
-                      {github.connected && <><label>Accessible repositories</label><div className="settings-grid"><select className="text-field" value={githubSelectedRepo} onChange={e => chooseGitHubRepo(e.target.value)}><option value="">Select a repository</option>{githubRepos.map(repo => <option key={repo.id} value={repo.fullName}>{repo.fullName}{repo.private ? ' · private' : ''}</option>)}</select>{githubSelectedRepo && <div><div className="field-hint">Branches: {githubBranches.join(', ') || 'None found'}</div><button className="secondary-btn" onClick={() => cloneGitHubRepo(githubSelectedRepo)}><FolderOpen size={14} /> Clone into workspace</button></div>}</div></>}
-                    </div>
-                  </div>
-                  <p className="settings-note"><ShieldCheck size={14} /> Shared provider keys stay on the Spark Code backend. Local FreeLLMAPI keys are encrypted with OS secure storage and used only by Electron’s main process.</p>
-                </div>
-              </div>
-            </div>
-          </section>
+            <div className="sv-ide">{settingsNode}</div>
           ) : (
             <div className={`ide-work ${hasProject ? '' : 'no-ws'}`}>
               {hasProject && (
@@ -1093,120 +1284,11 @@ export default function App() {
                 </div>
               )}
               {hasProject && aiOpen && <div className="resize-handle v" aria-label="Resize AI panel" {...aiSize.handleProps} />}
-              {(aiOpen || !hasProject) && (
-                <aside className="ai-panel" style={hasProject ? { width: aiSize.size } : undefined} aria-label="AI assistant">
-                  <div className="ai-head">
-                    <span className="ai-title"><img src={sparkMark} alt="" /> Spark</span>
-                    <span className="ai-chat-title" title={chat?.title}>{chat?.title || 'New chat'}</span>
-                    <button type="button" className="icon-btn" onClick={() => newChat(null)} title="New chat" aria-label="New chat"><Plus size={15} /></button>
-                    <button type="button" className="icon-btn" onClick={() => showSide('chats')} title="Chat history (Ctrl+Shift+H)" aria-label="Chat history"><MessageSquare size={14} /></button>
-                  </div>
-                  <section className={`chat-view ${chatCoreTasks.length || chat?.messages.length ? 'has-messages' : ''}`}>
-                    {!chatCoreTasks.length && !chat?.messages.length ? (
-                      <div className="welcome">
-                        <img className="home-wordmark" src={sparkWordmark} alt="Spark Code" />
-                        <h1>What should we build?</h1>
-                  <p className="welcome-lede">{project ? `Spark can read, edit and run code in ${project.name}. Changes are shown as a diff you can review and undo.` : 'Chat with Spark, or open a folder so it can read, edit and run code in your project.'}</p>
-                        {!provider.baseUrl && <button className="setup-callout" onClick={() => setPage('settings')}><ShieldCheck size={13} /> Configure Spark Code AI service <ChevronRight size={13} /></button>}
-                      </div>
-                    ) : (
-                      <div className="conversation" ref={conversationRef} onScroll={handleConversationScroll}>
-                        {timeline ? timeline.map((item: any) => {
-                          if (item.msg) return directBubble(item.msg, item.key);
-                          const t: TaskRecord = item.task;
-                          const active = !['completed', 'failed', 'interrupted', 'cancelled'].includes(t.status);
-                          return (
-                            <TaskCard
-                              key={t.id}
-                              task={t}
-                              isRunning={active}
-                              liveText={active ? liveTextByChat[t.chatId] : undefined}
-                              liveSteps={active ? liveStepsByChat[t.chatId] : undefined}
-                              activity={activityByChat[t.chatId]}
-                              onCancel={id => void window.spark.cancelCoreTask(id)}
-                              onRetry={tk => void sendPrompt(tk.prompt, tk.chatId)}
-                              onContinue={tk => void sendPrompt(`Continue the interrupted task: ${tk.prompt}`, tk.chatId)}
-                              onAttachWorkspace={tk => void addProject(tk)}
-                              onReviewChanges={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('diff'); }}
-                              onOpenPreview={url => { setPreviewUrl(url); setWorkPanelTab('preview'); }}
-                              onOpenTerminal={() => setWorkPanelTab('terminal')}
-                              onOpenVerification={tk => { setSelectedDiffTaskId(tk.id); setWorkPanelTab('verification'); }}
-                              onUndoTask={async id => { await window.spark.undoTaskChanges(id); await refreshTasks(); await refreshGit(); }}
-                            />
-                          );
-                        }) : chat?.messages.map((m, i) => (
-                          <div className={`message ${m.role}`} key={i}>
-                            <div className="message-body">
-                              <div className="message-name">{m.role === 'assistant' && <img className="assistant-mark" src={sparkMark} alt="" />}{m.role === 'user' ? 'You' : 'Spark'} {m.role === 'assistant' && <span className="message-model">{chat.model || provider.model}</span>}</div>
-                              <MessageContent content={m.content} />
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-
-                    {showJumpToLatest && (
-                      <button type="button" className="jump-latest-btn" onClick={jumpToLatest}>
-                        <ArrowDown size={13} /> Jump to latest
-                      </button>
-                    )}
-
-                    {provider.mode === 'shared' && providerConnection === 'disconnected' && externalModels.length === 0 && (
-                      <div className="provider-offline-banner" role="status">
-                        <Activity size={14} />
-                        <span>{providerResult || 'Shared Spark Code AI is currently unavailable.'}</span>
-                        <button type="button" className="secondary-btn" onClick={() => setPage('settings')}>Open Settings</button>
-                      </div>
-                    )}
-
-                    <Composer
-                      project={project}
-                      prompt={prompt}
-                      setPrompt={setPrompt}
-                      isBusy={isChatBusy}
-                      selectedModel={chat?.model || provider.model || 'auto'}
-                      selectableModels={selectableModels}
-                      onSelectModel={chooseProviderModel}
-                      onSend={() => void sendPrompt()}
-                      onStop={() => { if (chat) void window.spark.stopAgent(chat.id); }}
-                      onAttachWorkspace={() => void addProject()}
-                      onNewProject={() => setNewProjectOpen(true)}
-                      onDetachWorkspace={detachWorkspace}
-                      ref={composerRef}
-                      providerMode={provider.mode}
-                      connection={providerConnection}
-                      hasModels={selectableModels.some(x => x !== 'auto' && x !== 'auto:fast')}
-                      activeFile={filePath}
-                      attachActiveFile={attachActiveFile}
-                      setAttachActiveFile={setAttachActiveFile}
-                    />
-                  </section>
-
-                </aside>
-              )}
+              {(aiOpen || !hasProject) && aiPanel}
             </div>
           )}
 
-        {error && <div className="toast"><Activity size={15} />{error}<button onClick={() => setError('')}><X size={14} /></button></div>}
-        {workspaceNotice && <div className="toast notice-toast"><FolderOpen size={15} />{workspaceNotice}<button onClick={() => setWorkspaceNotice('')}><X size={14} /></button></div>}
-        {fallbackNotice && <div className="toast notice-toast"><RefreshCw size={15} />{fallbackNotice}<button onClick={() => setFallbackNotice('')}><X size={14} /></button></div>}
-        <Approvals requests={approvals} onRespond={respondApproval} />
-        <CommandPalette open={paletteOpen} actions={paletteActions} onClose={() => setPaletteOpen(false)} />
-        {newProjectOpen && (
-          <div className="project-overlay" role="presentation" onClick={e => { if (e.target === e.currentTarget) setNewProjectOpen(false); }}>
-            <form className="project-dialog" onSubmit={e => { e.preventDefault(); void createProject(); }}>
-              <div className="dialog-mark"><img src={sparkMark} alt="" /></div>
-              <button className="dialog-close" type="button" onClick={() => setNewProjectOpen(false)} aria-label="Close"><X size={15} /></button>
-              <span className="dialog-eyebrow">NEW LOCAL PROJECT</span>
-              <h2>Start with a clean workspace.</h2>
-              <p>Spark will create a project folder for you. No existing repository or folder selection needed.</p>
-              <label htmlFor="new-project-name">Project name</label>
-              <input id="new-project-name" autoFocus value={newProjectName} onChange={e => setNewProjectName(e.target.value)} placeholder="e.g. Sunny Side Studio" />
-              <small className="project-location">Documents / Spark Code Projects / {newProjectName.trim() || 'Project name'}</small>
-              <div className="dialog-actions"><button type="button" className="secondary-btn" onClick={() => setNewProjectOpen(false)}>Cancel</button><button type="submit" className="primary-btn" disabled={!newProjectName.trim()}><Plus size={14} /> Create project</button></div>
-            </form>
-          </div>
-        )}
+        {overlays}
         </main>
       </div>
 

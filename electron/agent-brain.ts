@@ -192,6 +192,7 @@ export function selectToolsForBrain<T extends { function?: { name?: string } }>(
     allowed.add('read_file');
     allowed.add('search_files');
     allowed.add('git_status');
+    allowed.add('browse_page');
   }
   if (plan.capabilities.writeFiles) {
     allowed.add('write_file');

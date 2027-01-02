@@ -18,7 +18,7 @@ const say = (content) => ({ choices: [{ message: { role: 'assistant', content } 
 const act = (...calls) => ({ choices: [{ message: { role: 'assistant', content: '', tool_calls: calls } }] });
 
 /** steps: array of (ctx)=>response. ctx.messages is the live conversation. Last step repeats. */
-function makeEnv(steps) {
+function makeEnv(steps, opts = {}) {
   const bus = new EventBus();
   const events = [];
   bus.subscribe(e => events.push(e));
@@ -37,6 +37,7 @@ function makeEnv(steps) {
     git: async () => ({ stdout: '' }),
     startBackground: () => ({ status: 'not-used-in-tests' }),
     getBackground: () => undefined,
+    readPage: opts.readPage,
   });
   const tm = new TaskManager(bus, new TaskStore(tmp('store-')), changes, new WorkspaceManager(tmp('mem-')), approvals, TOOL_DEFINITIONS, runModel, exec);
   return { tm, events, approvals, modelCalls, changes };

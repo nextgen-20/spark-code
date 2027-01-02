@@ -20,6 +20,7 @@ import { routeChat, testActiveConnection } from './core/chat-router';
 import { runDirectChat } from './core/direct-chat';
 import { runCommand as runSafeCommand, killTree, redactSecrets } from './core/command-runner';
 import { createToolExecutor, TOOL_DEFINITIONS } from './core/agent-tools';
+import { createElectronPageReader } from './core/browser-tool';
 import { createManagedWorkspace, prepareWorkspace } from './core/managed-workspace';
 import { detectPreviewPlan, PreviewManager } from './core/preview-manager';
 import { classifyNetworkError, classifyProviderError, executeWithProviderFallback, ProviderRequestError } from './core/provider-routing';
@@ -237,6 +238,7 @@ const taskToolExecutor: ToolExecutor = createToolExecutor({
   git:(root,args)=>runCommand(`git ${args}`,root),
   startBackground:(cmd,cwd,chatId)=>startBackgroundTask(cmd,cwd,chatId),
   getBackground:id=>{const t=tasks.get(id);return t?{...publicTask(t),previewUrl:t.previewUrl}:undefined;},
+  readPage:createElectronPageReader(),
 });
 
 const taskManager = new TaskManager(
@@ -337,7 +339,7 @@ async function directChat({ chatId, userMessage, history, model }: any) {
     activeRuns.delete(id);
   }
 }
-async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true }: any) {
+async function agentRun({ root, chatId, projectId, userMessage, history, model, trusted = true, askBeforeEdits = false, browserAccess = 'ask' }: any) {
   let project: { id: string; name: string; path: string } | null = null;
   // Build request with no folder open: create a managed project folder and work inside it.
   const prepared = await prepareWorkspace({ root, prompt: String(userMessage || ''), baseDir: path.join(app.getPath('documents'), 'Spark Code Projects') }, wantsToBuild);
@@ -353,6 +355,7 @@ async function agentRun({ root, chatId, projectId, userMessage, history, model, 
     history: Array.isArray(history) ? history : [],
     model: String(model || 'auto'),
     trusted: trusted !== false,
+    askBeforeEdits: askBeforeEdits === true, browserAccess: browserAccess === 'off' || browserAccess === 'on' ? browserAccess : 'ask',
   });
   let preview: PreviewOutcome | null = null;
   if (root && task.status === 'completed' && task.changes.length) {
