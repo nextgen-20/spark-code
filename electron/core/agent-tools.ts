@@ -8,6 +8,7 @@ import type { FileChangeRecord } from './contracts';
 import type { ToolExecutor } from './task-manager';
 import { runCommand } from './command-runner';
 import { applyEdit, listTree, readRange } from './file-tools';
+import { BROWSE_TOOL, formatSnapshot, validateBrowseUrl, type PageReader } from './browser-tool';
 
 export const TOOL_DEFINITIONS=[
 {type:'function',function:{name:'list_files',description:'List files and folders in the project. Set recursive to see the whole tree (skips node_modules, .git, dist).',parameters:{type:'object',properties:{path:{type:'string',description:'Relative folder, default .'},recursive:{type:'boolean'}},required:[]}}},
@@ -18,7 +19,8 @@ export const TOOL_DEFINITIONS=[
 {type:'function',function:{name:'run_command',description:'Run a command in the project folder (install, build, test, git). Times out after 2 minutes (10 for installs). Output is trimmed. Read the exit code and output before claiming success.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}},
 {type:'function',function:{name:'start_dev_server',description:'Start a long-running dev server in the background. Spark detects the localhost URL and shows it in Preview.',parameters:{type:'object',properties:{command:{type:'string'}},required:['command']}}},
 {type:'function',function:{name:'get_task_output',description:'Inspect output and status of a background task.',parameters:{type:'object',properties:{taskId:{type:'string'}},required:['taskId']}}},
-{type:'function',function:{name:'git_status',description:'Get current git status and diff summary.',parameters:{type:'object',properties:{},required:[]}}}];
+{type:'function',function:{name:'git_status',description:'Get current git status and diff summary.',parameters:{type:'object',properties:{},required:[]}}},
+BROWSE_TOOL];
 
 export type ToolDeps = {
   recordChange: (taskId: string, change: FileChangeRecord) => void;
@@ -26,6 +28,8 @@ export type ToolDeps = {
   git: (root: string, args: string) => Promise<{ stdout: string }>;
   startBackground: (command: string, cwd: string, chatId?: string) => unknown;
   getBackground: (id: string) => unknown | undefined;
+  /** Built-in browser. When absent the browse_page tool reports that it is unavailable. */
+  readPage?: PageReader;
 };
 
 export function createToolExecutor(deps: ToolDeps): ToolExecutor {
@@ -95,6 +99,16 @@ export function createToolExecutor(deps: ToolDeps): ToolExecutor {
     onCommandComplete(commandId, result.exitCode, result.durationMs);
     const note = result.timedOut ? 'The command was stopped because it ran too long.' : result.aborted ? 'The command was stopped by the user.' : result.exitCode === 0 ? '' : `The command FAILED with exit code ${result.exitCode}.`;
     return JSON.stringify({ ...result, ...(note ? { note } : {}), success: result.exitCode === 0 });
+  }
+  if (name === 'browse_page') {
+    if (!capabilities.network) return 'network is not permitted for this request.';
+    if (!deps.readPage) return 'The built-in browser is not available in this build.';
+    try {
+      const url = validateBrowseUrl(String(args.url || ''));
+      return formatSnapshot(await deps.readPage(url.toString(), abortSignal));
+    } catch (e: any) {
+      return `Could not read that page: ${e?.message || 'unknown error'}`;
+    }
   }
   if (name === 'get_task_output') {
     const t = deps.getBackground(String(args.taskId));

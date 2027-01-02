@@ -357,6 +357,7 @@ export default function ProviderSettings({
                     onChange={e => updateProviderUrl(e.target.value)}
                     placeholder={activeMeta.defaultUrl || 'https://your-endpoint.example/v1'}
                   />
+                  {activeMeta.id === 'custom' && <div className="field-hint">Running open models on this computer with Ollama? Use http://127.0.0.1:11434/v1. Ollama ignores the key, so any text of 8 or more characters will do.</div>}
                 </div>
               ) : (
                 <div className="url-toggle-col">

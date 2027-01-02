@@ -61,6 +61,8 @@ export type StartTaskInput = {
   trusted?: boolean;
   /** When true, every file write/edit waits for the user's approval first. */
   askBeforeEdits?: boolean;
+  /** Built-in browser: 'off' removes the tool, 'ask' approves each new site, 'on' allows reading. Default 'ask'. */
+  browserAccess?: 'off' | 'ask' | 'on';
 };
 
 export class TaskManager {
@@ -245,7 +247,8 @@ export class TaskManager {
 
       const isLightweight = plan.intent === 'conversation' || (plan.intent === 'coding_knowledge' && !plan.capabilities.needsWorkspace);
       const capabilities = resolveCapabilities(plan, hasWorkspace);
-      const selectedTools = selectToolsForBrain(plan, this.toolDefinitions, hasWorkspace);
+      const browserAccess = input.browserAccess === 'off' || input.browserAccess === 'on' ? input.browserAccess : 'ask';
+      const selectedTools = selectToolsForBrain(plan, this.toolDefinitions, hasWorkspace).filter(t => !(browserAccess === 'off' && t.function?.name === 'browse_page'));
       const allowedTools = new Set(selectedTools.map(t => String(t.function?.name || '')));
 
       let dirtyFiles = new Set<string>();
@@ -344,6 +347,27 @@ export class TaskManager {
                 messages.push({ role: 'tool', tool_call_id: call.id, name: toolName, content: denied });
                 continue;
               }
+            }
+          }
+
+          if (toolName === 'browse_page' && browserAccess === 'ask') {
+            const target = String(args.url || '');
+            let host = target;
+            try { host = new URL(target).host; } catch {}
+            const summary = `Open ${target || 'a web page'} in the built-in browser (read-only)`;
+            await setStatus('waiting_for_approval');
+            this.bus.publish(taskId, 'permission.required', { tool: toolName, capability: 'network', summary, risk: 'medium', reason: 'Built-in browser is set to ask. Approve to let Spark read this site.' });
+            const decision = await this.approvals.requestApproval(
+              { taskId, tool: toolName, capability: 'network', summary, risk: 'medium', reason: 'Built-in browser is set to ask. Approve to let Spark read this site.' },
+              `browse_page:${host}`,
+              controller.signal,
+            );
+            await setStatus('running');
+            if (decision.decision === 'deny') {
+              const denied = `User denied opening ${target}. Do not retry it; continue without it or ask what to do instead.`;
+              this.bus.publish(taskId, 'tool.failed', { tool: toolName, error: denied });
+              messages.push({ role: 'tool', tool_call_id: call.id, name: toolName, content: denied });
+              continue;
             }
           }
 

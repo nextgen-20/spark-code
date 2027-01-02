@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import sparkMark from '../../assets/brand/spark-mark-64.png';
 import sparkWordmark from '../../assets/brand/spark-code-wordmark.png';
+import ModelMark from './components/ModelMark';
 import ProviderSettings from './ProviderSettings';
 import MessageContent from './MessageContent';
 import Sidebar from './components/Sidebar';
@@ -125,6 +126,8 @@ export default function App() {
   const [enterToSend, setEnterToSend] = useState<boolean>(() => { try { return localStorage.getItem('spark-enter-to-send') !== 'off'; } catch { return true; } });
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance');
   const [homeSideOpen, setHomeSideOpen] = useState(false);
+  const [browserAccess, setBrowserAccess] = useState<'off' | 'ask' | 'on'>(() => { try { const v = localStorage.getItem('spark-browser-access'); return v === 'off' || v === 'on' ? v : 'ask'; } catch { return 'ask'; } });
+  useEffect(() => { try { localStorage.setItem('spark-browser-access', browserAccess); } catch {} }, [browserAccess]);
   useEffect(() => { try { localStorage.setItem('spark-ask-before-edits', askBeforeEdits ? 'on' : 'off'); } catch {} }, [askBeforeEdits]);
   useEffect(() => { try { localStorage.setItem('spark-enter-to-send', enterToSend ? 'on' : 'off'); } catch {} }, [enterToSend]);
   const [prompt, setPrompt] = useState('');
@@ -521,6 +524,7 @@ export default function App() {
         history: history.slice(0, -1),
         model: target.model || provider.model,
         askBeforeEdits,
+        browserAccess,
       });
       await refreshTasks();
       // A build request with no folder open gets a managed project; attach it to this chat.
@@ -805,7 +809,7 @@ export default function App() {
     <div className={`message ${m.role}`} key={key}>
       <div className="message-body">
         {m.role === 'assistant' && (
-          <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span></div>
+          <div className="message-name"><img className="assistant-mark" src={sparkMark} alt="" /><span>Spark</span>{chat?.model && chat?.model !== 'auto' && <span className="message-model"><ModelMark model={chat?.model} size={13} />{chat?.model}</span>}</div>
         )}
         {m.content ? <MessageContent content={m.content} /> : <div className="working-state subtle" role="status"><LoaderCircle size={12} className="spin" /><span>Thinking…</span></div>}
       </div>
@@ -947,7 +951,7 @@ export default function App() {
                   <DirectorSettings config={directorConfig} setConfig={setDirectorConfig} availableModels={selectableModels} />
         </>),
         github: githubCard,
-        permissions: <PermissionsSection askBeforeEdits={askBeforeEdits} onToggle={() => setAskBeforeEdits(v => !v)} />,
+        permissions: <PermissionsSection askBeforeEdits={askBeforeEdits} onToggle={() => setAskBeforeEdits(v => !v)} browserAccess={browserAccess} onBrowserAccess={setBrowserAccess} />,
         general: <GeneralSection enterToSend={enterToSend} onToggle={() => setEnterToSend(v => !v)} />,
         about: <AboutSection />,
       }}
@@ -1034,7 +1038,7 @@ export default function App() {
                         }) : chat?.messages.map((m, i) => (
                           <div className={`message ${m.role}`} key={i}>
                             <div className="message-body">
-                              <div className="message-name">{m.role === 'assistant' && <img className="assistant-mark" src={sparkMark} alt="" />}{m.role === 'user' ? 'You' : 'Spark'} {m.role === 'assistant' && <span className="message-model">{chat.model || provider.model}</span>}</div>
+                              <div className="message-name">{m.role === 'assistant' && <img className="assistant-mark" src={sparkMark} alt="" />}{m.role === 'user' ? 'You' : 'Spark'} {m.role === 'assistant' && <span className="message-model"><ModelMark model={chat.model || provider.model} size={13} />{chat.model || provider.model}</span>}</div>
                               <MessageContent content={m.content} />
                             </div>
                           </div>

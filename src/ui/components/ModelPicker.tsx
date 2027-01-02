@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, Lock } from 'lucide-react';
+import ModelMark from './ModelMark';
+import { isFreeModel } from '../modelBrand';
 import { MODE_LABEL, SPARQ, groupModels, modeOf, modelName, providerOf } from '../providers';
 
 type Props = {
@@ -32,6 +34,7 @@ export default function ModelPicker({ value, models, onChange, connection, mode,
     <div className="model-picker" ref={ref}>
       <button type="button" className="model-trigger" aria-haspopup="listbox" aria-expanded={open} onClick={() => setOpen(o => !o)} title={`${MODE_LABEL[modeOf(mode)]} · ${provider.label} · ${modelName(value)}`}>
         <span className={`dot ${connection === 'disconnected' ? 'bad' : connection === 'checking' || !hasModels ? 'wait' : 'ok'}`} />
+        {value !== 'auto' && value !== 'auto:fast' && <ModelMark model={value} size={14} />}
         <span className="model-trigger-name">{modelName(value)}</span>
         <ChevronDown size={12} />
       </button>
@@ -46,7 +49,7 @@ export default function ModelPicker({ value, models, onChange, connection, mode,
               {g.id !== 'auto' && <div className="model-group-label">{g.label}</div>}
               {g.models.map(m => (
                 <button type="button" role="option" aria-selected={m === value} key={m} className={`model-option ${m === value ? 'selected' : ''}`} onClick={() => { onChange(m); setOpen(false); }}>
-                  <span>{modelName(m)}</span>
+                  <span className="model-option-name">{m !== 'auto' && m !== 'auto:fast' && <ModelMark model={m} size={15} />}<span className="model-option-label">{modelName(m)}</span>{isFreeModel(m) && <span className="model-free">Free</span>}</span>
                   {m === value && <Check size={13} />}
                 </button>
               ))}

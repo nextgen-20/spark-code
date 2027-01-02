@@ -21,6 +21,8 @@ import type { FileChangeRecord, TaskRecord } from '../../../electron/core/contra
 import MessageContent from '../MessageContent';
 import { classifyMessage, shouldEscalate } from '../../../electron/core/message-classifier';
 import type { LiveActivity } from '../hooks/useTasks';
+import SparkProgress from './SparkProgress';
+import ModelMark from './ModelMark';
 
 type Props = {
   task: TaskRecord;
@@ -100,7 +102,7 @@ export default function TaskCard({
                 {STATUS_LABEL[task.status] || task.status}
               </span>
             )}
-            {task.selectedModel && task.selectedModel !== 'auto' && <span className="message-model">{task.selectedModel}</span>}
+            {task.selectedModel && task.selectedModel !== 'auto' && <span className="message-model"><ModelMark model={task.selectedModel} size={13} />{task.selectedModel}</span>}
             {isRunning && (
               <button type="button" className="task-cancel-btn" onClick={() => onCancel(task.id)}>
                 <Square size={10} /> Stop
@@ -126,27 +128,12 @@ export default function TaskCard({
           )}
 
           {isRunning && !visibleMode && (
-            <div className="working-state subtle" role="status">
-              <LoaderCircle size={12} className="spin" />
-              <span>{activity?.current || liveSteps?.[liveSteps.length - 1] || 'Working…'}</span>
-            </div>
+            <SparkProgress running current={activity?.current || liveSteps?.[liveSteps.length - 1] || 'Working…'} steps={steps} actions={activity?.toolCalls} />
           )}
 
           {visibleMode && (isRunning || steps.length > 0 || (activity?.log.length || 0) > 0) && (
             <div className="exec-panel" aria-label="Task progress">
-              <div className="exec-head">
-                {isRunning ? <LoaderCircle size={13} className="spin" /> : <Check size={13} />}
-                <strong>{isRunning ? (activity?.current || 'Working…') : 'Task steps'}</strong>
-                {isRunning && activity && <span className="exec-count">{activity.toolCalls} action{activity.toolCalls === 1 ? '' : 's'}</span>}
-              </div>
-              {steps.length > 0 && (
-                <ol className="exec-steps">
-                  {steps.map((st, idx) => {
-                    const last = idx === steps.length - 1;
-                    return <li key={idx} className={isRunning && last ? 'current' : 'done'}>{isRunning && last ? <LoaderCircle size={11} className="spin" /> : <Check size={11} />}<span>{st}</span></li>;
-                  })}
-                </ol>
-              )}
+              <SparkProgress running={isRunning} current={activity?.current || 'Working…'} steps={steps} actions={activity?.toolCalls} />
               {activity && activity.filesChanged.length > 0 && (
                 <div className="exec-files"><FileCode2 size={12} /><span>Modified: {activity.filesChanged.slice(0, 6).join(', ')}{activity.filesChanged.length > 6 ? ` +${activity.filesChanged.length - 6} more` : ''}</span></div>
               )}

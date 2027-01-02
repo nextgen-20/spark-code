@@ -35,12 +35,28 @@ function Toggle({ on, onChange, label, hint }: { on: boolean; onChange: () => vo
   );
 }
 
-export function PermissionsSection({ askBeforeEdits, onToggle }: { askBeforeEdits: boolean; onToggle: () => void }) {
+export type BrowserAccess = 'off' | 'ask' | 'on';
+const BROWSER_HINT: Record<BrowserAccess, string> = {
+  off: 'Spark cannot open web pages. The browser tool is not offered to the model.',
+  ask: 'Spark asks before it opens a site, once per site for each task. Pages are read only: no clicking, typing or signing in.',
+  on: 'Spark can read web pages without asking. Page text is sent to the model you chose, so leave this off for sensitive work.',
+};
+
+export function PermissionsSection({ askBeforeEdits, onToggle, browserAccess, onBrowserAccess }: { askBeforeEdits: boolean; onToggle: () => void; browserAccess: BrowserAccess; onBrowserAccess: (v: BrowserAccess) => void }) {
   return (
     <>
       <div className="sv-card">
         <Toggle on={askBeforeEdits} onChange={onToggle} label="Ask before edits"
           hint="When on, Spark waits for your approval before it creates or changes any file. Denying skips that edit and Spark carries on without it." />
+      </div>
+      <div className="sv-card">
+        <h3>Built-in browser</h3>
+        <div className="seg" role="radiogroup" aria-label="Built-in browser access">
+          {(['off', 'ask', 'on'] as BrowserAccess[]).map(v => (
+            <button key={v} type="button" role="radio" aria-checked={browserAccess === v} className={browserAccess === v ? 'active' : ''} onClick={() => onBrowserAccess(v)}>{v === 'off' ? 'Off' : v === 'ask' ? 'Ask first' : 'Allow'}</button>
+          ))}
+        </div>
+        <p className="sv-hint">{BROWSER_HINT[browserAccess]}</p>
       </div>
       <div className="sv-card">
         <h3>Always asks, regardless of this setting</h3>
